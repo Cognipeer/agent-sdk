@@ -18,9 +18,13 @@ import {
   systemPieces,
   isContentPart,
   truncatedStreamError,
+  thinkingReplayRejected,
+  replayableBlocks,
+  forgetThinkingBlocks,
   EMPTY_MESSAGE_TEXT,
   EMPTY_TOOL_RESULT_TEXT,
 } from "./anthropic.js";
+import { messageText, wrapSystemNotice } from "./utils/systemNotices.js";
 import {
   type ChatCompletionRequest,
   type ChatCompletionResponse,
@@ -370,20 +374,22 @@ export class BedrockProvider extends BaseProvider {
 
   // ─── Internals ───────────────────────────────────────────────────────────
 
-  private buildConverseBody(request: ChatCompletionRequest, downgradeToolChoice = false, overlay?: RulePatch): Record<string, any> {
+  private buildConverseBody(request: ChatCompletionRequest, downgradeToolChoice = false, overlay?: RulePatch, stripThinking = false): Record<string, any> {
     // "unknown" families (ARNs, application profiles) keep the 0.20 behaviour: the
     // caller opted in, so checkpoints are sent. A family with no explicit caching
     // takes none at all (a ValidationException), the caller's own markers included.
     const cacheModel = request.model || this.defaultModel;
     const ctx: BuildCtx = { family: bedrockCacheFamily(cacheModel), oneHour: bedrockSupportsOneHourTtl(cacheModel), parts: new Set<object>() };
 
-    // The system prompt that does not change between turns comes first and the SDK's
-    // own per-turn blocks (summary, memory, plugin and reflection context) after it, so
-    // the checkpoint can sit between the two instead of after text that changes every turn.
+    // Only the system messages that lead the conversation go to `system`: the prompt
+    // that does not change between turns first, then any SDK per-turn block that leads
+    // too, so the checkpoint can sit between the two. A later system message stays at
+    // its place as `<system-reminder>` user text (Converse has no system message
+    // inside `messages`; moving it to the head would rewrite every later request).
     const { staticSystem, dynamicSystem, rest } = partitionSystemMessages(request.messages);
     const staticBlocks = this.toBedrockSystem(staticSystem, ctx);
     const systemBlocks = [...staticBlocks, ...this.toBedrockSystem(dynamicSystem, ctx)];
-    const messages = this.toBedrockMessages(rest, ctx);
+    const messages = this.toBedrockMessages(rest, ctx, stripThinking);
 
     const body: Record<string, any> = { messages };
     if (systemBlocks.length > 0) body.system = systemBlocks;
@@ -539,11 +545,19 @@ export class BedrockProvider extends BaseProvider {
    * separate consecutive `user` messages triggers: "Expected toolResult
    * blocks at messages.N.content for the following Ids: ...".
    */
-  private toBedrockMessages(messages: UnifiedMessage[], ctx: BuildCtx): Record<string, any>[] {
+  private toBedrockMessages(messages: UnifiedMessage[], ctx: BuildCtx, stripThinking = false): Record<string, any>[] {
     const result: Record<string, any>[] = [];
     let mergingToolResults = false;
 
     for (const m of messages) {
+      if (m.role === "system") {
+        mergingToolResults = false;
+        const text = messageText(m);
+        if (!text.trim()) continue;
+        result.push({ role: "user", content: [{ text: wrapSystemNotice(text) }] });
+        continue;
+      }
+
       if (m.role === "tool" && m.toolCallId) {
         const blocks = this.toBedrockToolResult(m, ctx);
         if (mergingToolResults) {
@@ -556,10 +570,21 @@ export class BedrockProvider extends BaseProvider {
       }
 
       mergingToolResults = false;
-      result.push(this.toBedrockMessage(m, ctx));
+      result.push(this.toBedrockMessage(m, ctx, stripThinking));
     }
 
-    return result;
+    // Converse wants the roles to alternate: a notice written as user text next to a
+    // user turn (or a tool result) joins it, in order.
+    const merged: Record<string, any>[] = [];
+    for (const message of result) {
+      const previous = merged[merged.length - 1];
+      if (previous && previous.role === "user" && message.role === "user") {
+        previous.content = [...previous.content, ...message.content];
+      } else {
+        merged.push(message);
+      }
+    }
+    return merged;
   }
 
   /**
@@ -581,11 +606,11 @@ export class BedrockProvider extends BaseProvider {
     ];
   }
 
-  private toBedrockMessage(m: UnifiedMessage, ctx: BuildCtx): Record<string, any> {
+  private toBedrockMessage(m: UnifiedMessage, ctx: BuildCtx, stripThinking = false): Record<string, any> {
     // Assistant with tool calls
     if (m.role === "assistant" && m.toolCalls?.length) {
       const content: any[] = [];
-      appendBedrockReasoning(content, m.reasoning?.blocks);
+      appendBedrockReasoning(content, replayableBlocks(m.reasoning?.blocks, stripThinking));
       if (typeof m.content === "string") {
         content.push(...textBlocks(m.content, undefined, ctx));
       } else if (Array.isArray(m.content)) {
@@ -632,6 +657,7 @@ export class BedrockProvider extends BaseProvider {
    * model rejects forced tool use. */
   private converseFetch(modelId: string, request: ChatCompletionRequest, stream: boolean): Promise<Response> {
     let downgrade = false;
+    let stripThinking = false;
     return runWithModelAdjustments({
       provider: this.providerName,
       model: modelId,
@@ -640,16 +666,27 @@ export class BedrockProvider extends BaseProvider {
       onLearned: this.onModelRuleLearned,
       run: async (overlay, guard) => {
         for (;;) {
-          const body = this.buildConverseBody(request, downgrade, overlay);
+          const body = this.buildConverseBody(request, downgrade, overlay, stripThinking);
           guard(body);
           try {
-            return await this.doFetch(modelId, body, request.signal, stream);
+            const res = await this.doFetch(modelId, body, request.signal, stream);
+            if (stripThinking) forgetThinkingBlocks(request.messages);
+            return res;
           } catch (err) {
+            if (!(err instanceof ProviderError) || err.statusCode !== 400) throw err;
+            const text = String(err.responseBody ?? err.message);
             const tc = body.toolConfig?.toolChoice;
-            const rejected = err instanceof ProviderError && err.statusCode === 400 && !downgrade && !!tc && !tc.auto
-              && forcedToolChoiceRejected(String(err.responseBody ?? err.message));
-            if (!rejected) throw err;
-            downgrade = true;
+            if (!downgrade && !!tc && !tc.auto && forcedToolChoiceRejected(text)) {
+              downgrade = true;
+              continue;
+            }
+            // A replayed thinking block Claude will not take: retry once without any
+            // (see `forgetThinkingBlocks` in the Anthropic provider).
+            if (!stripThinking && thinkingReplayRejected(text) && hasConverseReasoning(body)) {
+              stripThinking = true;
+              continue;
+            }
+            throw err;
           }
         }
       },
@@ -765,6 +802,11 @@ const CONVERSE_TOP_LEVEL_FIELDS = new Set([
 
 /** Replays captured thinking blocks into a Bedrock Converse assistant content
  * array as `reasoningContent` blocks, ahead of text/toolUse blocks. */
+function hasConverseReasoning(body: Record<string, any>): boolean {
+  return (body.messages ?? []).some((message: any) => message?.role === "assistant" && Array.isArray(message.content)
+    && message.content.some((block: any) => block?.reasoningContent));
+}
+
 function appendBedrockReasoning(content: any[], blocks: ReasoningBlock[] | undefined): void {
   if (!blocks?.length) return;
   for (const b of blocks) {

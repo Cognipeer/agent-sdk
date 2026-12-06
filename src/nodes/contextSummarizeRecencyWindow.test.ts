@@ -210,7 +210,8 @@ describe('contextSummarize recency window', () => {
         schema: z.object({ seed: z.string() }),
         func: async ({ seed }: { seed: string }) => `SEED_${seed.toUpperCase()}\n${'Detailed padding payload '.repeat(160)}`,
       })],
-      summarization: { enable: true, maxTokens: 350, summaryPromptMaxTokens: 2000 },
+      // The scripted model answers anything but the transcript prompt as an agent turn.
+      summarization: { enable: true, maxTokens: 350, summaryPromptMaxTokens: 2000, reuseAgentPrefix: false },
       limits: { maxToolCalls: 4 },
     } as any);
 

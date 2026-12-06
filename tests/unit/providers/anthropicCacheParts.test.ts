@@ -148,17 +148,29 @@ describe("the system breakpoint sits after the static system prompt", () => {
     expect(body.system[1]).toEqual({ type: "text", text: "changes every turn" });
   });
 
-  it("a system message added after the conversation began is per-turn too", async () => {
+  it("a system message added after the conversation began stays at its place, never in `system`", async () => {
     const body = await sent(
       { messages: [system("rules"), { role: "user", content: "hi" }, system("Answer in French.")] },
       { enabled: true },
     );
-    expect(body.system).toEqual([
-      { type: "text", text: "rules", cache_control: EPH },
-      { type: "text", text: "Answer in French." },
+    // `system` is the same as without it: the cached head does not move.
+    expect(body.system).toEqual([{ type: "text", text: "rules", cache_control: EPH }]);
+    // A model without mid-conversation system messages reads it as a reminder on the user turn.
+    expect(body.messages).toEqual([
+      { role: "user", content: [{ type: "text", text: "hi" }, { type: "text", text: "<system-reminder>\nAnswer in French.\n</system-reminder>" }] },
     ]);
-    // Only the user message is left in `messages`.
-    expect(body.messages).toHaveLength(1);
+  });
+
+  it("on a model that takes them, a later system message is a `role: system` entry after the user turn", async () => {
+    const body = await sent(
+      { model: "claude-opus-5-5", messages: [system("rules"), { role: "user", content: "hi" }, system("Answer in French.")] },
+      { enabled: true },
+    );
+    expect(body.system).toEqual([{ type: "text", text: "rules", cache_control: EPH }]);
+    expect(body.messages).toEqual([
+      { role: "user", content: "hi" },
+      { role: "system", content: "Answer in French." },
+    ]);
   });
 
   it("with no static system prompt there is nothing to mark in `system`", async () => {

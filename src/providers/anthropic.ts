@@ -7,6 +7,7 @@ import { parseSSEStream } from "./utils/sse.js";
 import { applyAnthropicReasoning, enforceAnthropicSampling, supportsAdaptiveThinking, type ThinkingMode } from "./utils/reasoning.js";
 import { resolveModelRule, applyDropParams, type RulePatch } from "../models/rules.js";
 import { runWithModelAdjustments } from "../models/adjust.js";
+import { messageText, wrapSystemNotice } from "./utils/systemNotices.js";
 import {
   type ChatCompletionRequest,
   type ChatCompletionResponse,
@@ -291,21 +292,31 @@ export class AnthropicProvider extends BaseProvider {
 
   // ─── Internals ───────────────────────────────────────────────────────────
 
-  private buildRequestBody(request: ChatCompletionRequest, stream: boolean, overlay?: RulePatch, downgradeToolChoice = false): Record<string, any> {
-    // Anthropic separates system from messages. The system prompt that does not
-    // change between turns comes first and the SDK's own per-turn blocks (summary,
-    // memory, plugin and reflection context) after it, so a cache breakpoint can
-    // sit between the two instead of after text that changes every turn.
+  private buildRequestBody(request: ChatCompletionRequest, stream: boolean, overlay?: RulePatch, downgradeToolChoice = false, stripThinking = false): Record<string, any> {
+    // Anthropic separates system from messages. Only the system messages that lead
+    // the conversation go to `system`: the prompt that does not change between
+    // turns first, then any SDK per-turn block that leads too, so a cache
+    // breakpoint can sit between the two. A system message written later (memory,
+    // plugin context, a reflection) stays where it is in `messages` (see
+    // `toAnthropicMessages`): moving it to the head would rewrite the cached prefix
+    // and the prefix every replayed thinking block is bound to.
     const { staticSystem, dynamicSystem, rest } = partitionSystemMessages(request.messages);
     // The `cache_control` objects made from the caller's `cacheControl` parts.
     const partMarks = new Set<object>();
     const staticBlocks = systemTextBlocks(staticSystem, partMarks);
     const systemBlocks = [...staticBlocks, ...systemTextBlocks(dynamicSystem, partMarks)];
 
+    const model = request.model || this.defaultModel;
+    // Which sampling params, thinking form and message shapes the model takes comes from its rule.
+    const rule = resolveModelRule({ provider: this.rulesProvider, model: String(model), patch: overlay, scope: this.rulesScope });
+
     const body: Record<string, any> = {
-      model: request.model || this.defaultModel,
-      messages: this.toAnthropicMessages(rest, partMarks),
-      max_tokens: request.maxTokens ?? defaultMaxTokens(request.model || this.defaultModel),
+      model,
+      messages: this.toAnthropicMessages(rest, partMarks, {
+        midConversationSystem: rule.messages?.midConversationSystem === true,
+        stripThinking,
+      }),
+      max_tokens: request.maxTokens ?? defaultMaxTokens(model),
       stream,
     };
 
@@ -320,8 +331,6 @@ export class AnthropicProvider extends BaseProvider {
         body.system = systemBlocks.map((b) => b.text).join("\n\n");
       }
     }
-    // Which sampling params and thinking form the model takes comes from its rule.
-    const rule = resolveModelRule({ provider: this.rulesProvider, model: String(body.model), patch: overlay, scope: this.rulesScope });
     if (request.temperature != null) body.temperature = request.temperature;
     if (request.topP != null) body.top_p = request.topP;
     if (request.stop) body.stop_sequences = request.stop;
@@ -339,7 +348,9 @@ export class AnthropicProvider extends BaseProvider {
       } else if (request.toolChoice === "required") {
         body.tool_choice = forceOk ? { type: "any" } : { type: "auto" };
       } else if (request.toolChoice === "none") {
-        // Anthropic doesn't have a direct "none" – omit tools
+        // The tools stay in the request (they are part of the cached prefix); the
+        // model is told not to call one.
+        body.tool_choice = { type: "none" };
       } else {
         body.tool_choice = forceOk ? { type: "tool", name: request.toolChoice.name } : { type: "auto" };
       }
@@ -357,6 +368,9 @@ export class AnthropicProvider extends BaseProvider {
       enforceAnthropicSampling(body, rule, body.thinking?.type === "enabled" || body.thinking?.type === "adaptive");
     } else {
       applyAnthropicReasoning(body, request.reasoning, { model: body.model, mode: this.thinkingMode, rule, defaultedMaxTokens: request.maxTokens == null });
+      if (rule.messages?.thinkingBinding) {
+        applyThinkingBinding(body, rule.reasoning.style === "adaptive" && rule.reasoning.defaultOn === true && this.thinkingMode !== "budget");
+      }
     }
     applyDropParams(body, rule);
 
@@ -445,11 +459,39 @@ export class AnthropicProvider extends BaseProvider {
    * block(s) to be batched into ONE `user` message rather than sent as
    * separate consecutive `user` messages.
    */
-  private toAnthropicMessages(messages: UnifiedMessage[], marks: Set<object>): Record<string, any>[] {
+  private toAnthropicMessages(messages: UnifiedMessage[], marks: Set<object>, opts: WireOptions = {}): Record<string, any>[] {
     const result: Record<string, any>[] = [];
     let mergingToolResults = false;
 
-    for (const m of messages) {
+    for (let index = 0; index < messages.length; index += 1) {
+      const m = messages[index];
+      if (m.role === "system") {
+        // A system message after the conversation began stays at its place. As a
+        // `role: "system"` entry where the model takes one: right after a user turn,
+        // and followed by an assistant turn or nothing (a run of them is one entry).
+        // Otherwise as `<system-reminder>` text on the user side. Never moved into
+        // `system`: that would rewrite the head of every later request.
+        mergingToolResults = false;
+        const text = messageText(m);
+        if (!text.trim()) continue;
+        const previous = result[result.length - 1];
+        if (previous?.role === "system") {
+          previous.content = `${previous.content}\n\n${text}`;
+          continue;
+        }
+        let next = index + 1;
+        while (next < messages.length && messages[next].role === "system") next += 1;
+        const followedByAssistant = next >= messages.length || messages[next].role === "assistant";
+        if (opts.midConversationSystem && previous?.role === "user" && followedByAssistant) {
+          result.push({ role: "system", content: text });
+        } else if (previous?.role === "user") {
+          previous.content = [...userContentBlocks(previous.content), { type: "text", text: wrapSystemNotice(text) }];
+        } else {
+          result.push({ role: "user", content: [{ type: "text", text: wrapSystemNotice(text) }] });
+        }
+        continue;
+      }
+
       if (m.role === "tool" && m.toolCallId) {
         const toolResult = this.toAnthropicToolResult(m, marks);
         if (mergingToolResults) {
@@ -462,7 +504,7 @@ export class AnthropicProvider extends BaseProvider {
       }
 
       mergingToolResults = false;
-      result.push(this.toAnthropicMessage(m, marks));
+      result.push(this.toAnthropicMessage(m, marks, opts));
     }
 
     return result;
@@ -478,13 +520,16 @@ export class AnthropicProvider extends BaseProvider {
     };
   }
 
-  private toAnthropicMessage(m: UnifiedMessage, marks: Set<object>): Record<string, any> {
+  private toAnthropicMessage(m: UnifiedMessage, marks: Set<object>, opts: WireOptions = {}): Record<string, any> {
+    // Thinking blocks to replay: none on a retry after the API refused them, and
+    // never one an earlier refusal already took out (see `replayableBlocks`).
+    const reasoningBlocks = m.role === "assistant" ? replayableBlocks(m.reasoning?.blocks, opts.stripThinking === true) : undefined;
     // Assistant with tool calls. Anthropic requires the original thinking
     // blocks (with their `signature`) to be replayed verbatim *before* the
     // text/tool_use blocks whenever extended thinking was used in that turn.
     if (m.role === "assistant" && m.toolCalls?.length) {
       const content: any[] = [];
-      appendReasoningBlocks(content, m.reasoning?.blocks);
+      appendReasoningBlocks(content, reasoningBlocks);
       content.push(...assistantTextBlocks(m.content, marks));
       for (const tc of m.toolCalls) {
         content.push({
@@ -498,9 +543,9 @@ export class AnthropicProvider extends BaseProvider {
     }
 
     // Assistant text-only turn that nonetheless carried thinking blocks.
-    if (m.role === "assistant" && m.reasoning?.blocks?.length) {
+    if (m.role === "assistant" && reasoningBlocks?.length) {
       const content: any[] = [];
-      appendReasoningBlocks(content, m.reasoning.blocks);
+      appendReasoningBlocks(content, reasoningBlocks);
       content.push(...assistantTextBlocks(m.content, marks));
       if (content.length === 0) content.push({ type: "text", text: EMPTY_MESSAGE_TEXT });
       return { role: "assistant", content };
@@ -536,6 +581,7 @@ export class AnthropicProvider extends BaseProvider {
    * when the upstream rejects the one we picked. */
   private send(request: ChatCompletionRequest, stream: boolean): Promise<Response> {
     let downgrade = false;
+    let stripThinking = false;
     return runWithModelAdjustments({
       provider: this.rulesProvider,
       scope: this.rulesScope,
@@ -545,17 +591,30 @@ export class AnthropicProvider extends BaseProvider {
       onLearned: this.onModelRuleLearned,
       run: async (overlay, guard) => {
         for (;;) {
-          const body = this.buildRequestBody(request, stream, overlay, downgrade);
+          const body = this.buildRequestBody(request, stream, overlay, downgrade, stripThinking);
           guard(body);
           try {
-            return await this.doFetch(body, stream, request.signal);
+            const res = await this.doFetch(body, stream, request.signal);
+            // The history without its thinking was accepted: from now on those blocks
+            // are never replayed, so the next turn does not hit the same refusal.
+            if (stripThinking) forgetThinkingBlocks(request.messages);
+            return res;
           } catch (err) {
+            if (!(err instanceof ProviderError) || err.statusCode !== 400) throw err;
+            const text = String(err.responseBody ?? err.message);
             // Model refuses forced tool use: retry once with tool_choice auto.
-            const rejected = err instanceof ProviderError && err.statusCode === 400 && !downgrade
-              && body.tool_choice && body.tool_choice.type !== "auto"
-              && forcedToolChoiceRejected(String(err.responseBody ?? err.message));
-            if (!rejected) throw err;
-            downgrade = true;
+            if (!downgrade && body.tool_choice && body.tool_choice.type !== "auto" && body.tool_choice.type !== "none" && forcedToolChoiceRejected(text)) {
+              downgrade = true;
+              continue;
+            }
+            // A replayed thinking block the API will not take (its prefix changed, it
+            // came from another model or conversation): retry once without any. Taking
+            // out every block is always a valid history; part of them may not be.
+            if (!stripThinking && thinkingReplayRejected(text) && hasReplayedThinking(body)) {
+              stripThinking = true;
+              continue;
+            }
+            throw err;
           }
         }
       },
@@ -601,7 +660,7 @@ export class AnthropicProvider extends BaseProvider {
     // The payload first: `wireBody` may refuse a body the backend can never take, and
     // that must fail before any auth work (a token fetch) is spent on it.
     const payload = JSON.stringify(this.wireBody(body));
-    const headers = await this.requestHeaders();
+    const headers = withBetas(await this.requestHeaders(), requestBetas(body));
     const res = await this.doFetchWithRetry(() => this.httpFetch(url, { method: "POST", headers, body: payload, signal }), signal);
 
     if (!res.ok) {
@@ -748,10 +807,12 @@ const DYNAMIC_SYSTEM_NAMES = new Set(["context_summary", "memory_context", "plug
 /**
  * Splits the messages into the static system prefix, the dynamic system messages
  * and everything else (a native `system` field takes the first two, in that order).
- * Static is the run of system messages at the head of the list up to the first one
- * the SDK names as a per-turn block; every other system message (named, or added
- * after the conversation began, such as a language guard) is dynamic. The relative
- * order of the system messages never changes.
+ * Only the run of system messages that leads the list goes to the first two:
+ * static up to the first one the SDK names as a per-turn block, dynamic from
+ * there. A system message after the first non-system message stays in `rest`, at
+ * its place: the adapter writes it where it is (a mid-conversation system
+ * message, or `<system-reminder>` text on the user side), because moving it to
+ * the head would change the start of every later request.
  */
 export function partitionSystemMessages(messages: UnifiedMessage[]): {
   staticSystem: UnifiedMessage[];
@@ -761,10 +822,11 @@ export function partitionSystemMessages(messages: UnifiedMessage[]): {
   const staticSystem: UnifiedMessage[] = [];
   const dynamicSystem: UnifiedMessage[] = [];
   const rest: UnifiedMessage[] = [];
+  let leading = true;
   let stable = true;
   for (const m of messages) {
-    if (m.role !== "system") {
-      stable = false;
+    if (m.role !== "system" || !leading) {
+      leading = false;
       rest.push(m);
     } else if (stable && !(m.name && DYNAMIC_SYSTEM_NAMES.has(m.name))) {
       staticSystem.push(m);
@@ -1013,4 +1075,109 @@ function appendReasoningBlocks(content: any[], blocks: ReasoningBlock[] | undefi
       }
     }
   }
+}
+
+/** How `toAnthropicMessages` writes one request's messages. */
+type WireOptions = {
+  /** The model takes `role: "system"` entries in `messages`. */
+  midConversationSystem?: boolean;
+  /** Replay no thinking block (the retry after the API refused one). */
+  stripThinking?: boolean;
+};
+
+/** A user message's content as blocks, so a notice can follow it. */
+function userContentBlocks(content: unknown): Record<string, any>[] {
+  if (typeof content === "string") return content.trim() ? [{ type: "text", text: content }] : [];
+  return Array.isArray(content) ? content : [];
+}
+
+// ─── Thinking that may not be replayed ─────────────────────────────────────
+// Claude binds a signed thinking block to the conversation before it. When the
+// API refuses one (the history before it changed, it came from another model or
+// conversation), the request is retried once with no thinking at all, and every
+// block of that history is remembered here: they all came before the accepted
+// retry, so leaving them out later only ever takes out a leading run of thinking,
+// which the API accepts, and the next turn does not hit the same refusal.
+// Bounded and process-wide: a signature is unique to its block.
+
+const FORGOTTEN_MAX = 4096;
+const forgottenThinking = new Set<string>();
+
+function thinkingKey(block: ReasoningBlock): string | undefined {
+  const raw = block.type === "redacted_thinking" ? block.data : block.type === "thinking" ? block.signature : undefined;
+  return raw ? `${block.type}:${raw.length}:${raw.slice(0, 128)}` : undefined;
+}
+
+export function forgetThinkingBlocks(messages: UnifiedMessage[]): void {
+  for (const m of messages) {
+    if (m.role !== "assistant") continue;
+    for (const block of m.reasoning?.blocks ?? []) {
+      const key = thinkingKey(block);
+      if (!key || forgottenThinking.has(key)) continue;
+      forgottenThinking.add(key);
+      if (forgottenThinking.size > FORGOTTEN_MAX) {
+        const oldest = forgottenThinking.values().next().value;
+        if (oldest !== undefined) forgottenThinking.delete(oldest);
+      }
+    }
+  }
+}
+
+export function replayableBlocks(blocks: ReasoningBlock[] | undefined, stripAll: boolean): ReasoningBlock[] | undefined {
+  if (!blocks?.length) return blocks;
+  if (stripAll) return [];
+  if (forgottenThinking.size === 0) return blocks;
+  return blocks.filter((block) => {
+    const key = thinkingKey(block);
+    return !key || !forgottenThinking.has(key);
+  });
+}
+
+/** A 400 about a replayed thinking block: bound to another conversation, edited, or its signature refused. */
+export function thinkingReplayRejected(text: string): boolean {
+  const m = text.toLowerCase();
+  if (m.includes("bound to a different conversation") || m.includes("prefix_binding_mismatch") || m.includes("model_binding_mismatch")) return true;
+  if (!/thinking/.test(m)) return false;
+  return /cannot be modified|must remain as they were|invalid[^.]{0,40}signature|signature[^.]{0,40}invalid/.test(m);
+}
+
+function hasReplayedThinking(body: Record<string, any>): boolean {
+  return (body.messages ?? []).some((message: any) => message?.role === "assistant" && Array.isArray(message.content)
+    && message.content.some((block: any) => block?.type === "thinking" || block?.type === "redacted_thinking"));
+}
+
+const THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01";
+
+/**
+ * Asks the API to drop a replayed thinking block whose conversation changed
+ * instead of answering 400 (`thinking.block_binding`, adaptive thinking only; the
+ * beta header goes with it, see `requestBetas`). A model that thinks by default
+ * gets the field even when the request set no `thinking`: the same adaptive
+ * thinking, stated. A request with thinking off is left as it is.
+ */
+function applyThinkingBinding(body: Record<string, any>, thinksByDefault: boolean): void {
+  const thinking = body.thinking;
+  if (thinking == null) {
+    if (thinksByDefault) body.thinking = { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } };
+    return;
+  }
+  if (typeof thinking !== "object" || thinking.type !== "adaptive" || thinking.block_binding) return;
+  body.thinking = { ...thinking, block_binding: { prefix_mismatch_behavior: "drop_block" } };
+}
+
+/** The beta names a finished body needs. */
+function requestBetas(body: Record<string, any>): string[] {
+  return body.thinking && typeof body.thinking === "object" && body.thinking.block_binding ? [THINKING_BINDING_BETA] : [];
+}
+
+/** Adds beta names to the one `anthropic-beta` header (comma-separated: Vertex reads only one header). */
+function withBetas(headers: Record<string, string>, betas: string[]): Record<string, string> {
+  if (betas.length === 0) return headers;
+  const key = Object.keys(headers).find((name) => name.toLowerCase() === "anthropic-beta");
+  const current = key ? headers[key].split(",").map((name) => name.trim()).filter(Boolean) : [];
+  const merged = [...current, ...betas.filter((name) => !current.includes(name))];
+  const out = { ...headers };
+  if (key) delete out[key];
+  out["anthropic-beta"] = merged.join(",");
+  return out;
 }

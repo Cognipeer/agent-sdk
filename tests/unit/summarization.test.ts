@@ -166,6 +166,8 @@ async function runRepeatedSummarizationScenario() {
       enable: true,
       maxTokens: 350,
       summaryPromptMaxTokens: 2000,
+      // The scripted model answers anything but the transcript prompt as an agent turn.
+      reuseAgentPrefix: false,
     },
     limits: { maxToolCalls: 4 },
   });
@@ -235,6 +237,7 @@ describe('Summarization with deterministic mock models', () => {
         enable: true,
         maxTokens: 350,
         summaryPromptMaxTokens: 2000,
+        reuseAgentPrefix: false,
       },
       limits: { maxToolCalls: 4 },
     });

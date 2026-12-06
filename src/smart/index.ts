@@ -1,4 +1,4 @@
-import type { AgentInvokeResult, InvokeConfig, SmartAgentOptions, SmartState, SmartAgentInstance, HumanInTheLoopAskUserConfig } from "../types.js";
+import type { AgentInvokeResult, BaseMessage, InvokeConfig, SmartAgentOptions, SmartState, SmartAgentInstance, HumanInTheLoopAskUserConfig } from "../types.js";
 import type { ZodSchema } from "zod";
 import { createAgent, buildHandoffTools } from "../agent.js";
 import { nanoid } from "nanoid";
@@ -12,7 +12,7 @@ import { DEFERRED_TRACE_EVENTS_KEY, closeTraceContinuation } from "../utils/trac
 import { buildSystemPrompt } from "../prompts.js";
 import { resolverDecisionFactory, toolsDecisionFactory } from "../graph/decisions.js";
 import { normalizeSmartAgentOptions } from "./runtimeConfig.js";
-import { buildModelMessages } from "./contextPolicy.js";
+import { appendMemoryNotice, buildModelMessages } from "./contextPolicy.js";
 import { readMemoryFacts, resolveMemoryStore, writeSummaryFactsToMemory } from "./memory.js";
 import { StructuredOutputManager } from "../structuredOutput/manager.js";
 import { resolveStrategy, getModelCapabilities } from "../structuredOutput/resolver.js";
@@ -841,7 +841,16 @@ export function createSmartAgent<TOutput = unknown>(opts: SmartAgentOptions & { 
         delete freshCtx.__handoffActive;
         delete freshCtx.__handoffInfo;
       }
-      let state: SmartState = syncRuntimeTools(await syncMemory({ ...input, ctx: freshCtx, agent: base.__runtime, messages: seedMessages, toolHistory: seedToolHistory } as SmartState), seedMessages, toolSet);
+      const recalled = await syncMemory({ ...input, ctx: freshCtx, agent: base.__runtime, messages: seedMessages, toolHistory: seedToolHistory } as SmartState);
+      // Recalled facts join the conversation once, right after the user message
+      // they were recalled for, and stay there (see appendMemoryNotice). Only at
+      // the start of a user turn: anywhere else the notice could split a tool call
+      // from its result (an approval resume ends on an open tool call).
+      if (seedMessages[seedMessages.length - 1]?.role === 'user') {
+        const withNotice = appendMemoryNotice(seedMessages as BaseMessage[], recalled.memoryFacts);
+        if (withNotice.length > seedMessages.length) seedMessages.push(withNotice[withNotice.length - 1] as any);
+      }
+      let state: SmartState = syncRuntimeTools({ ...recalled, messages: seedMessages } as SmartState, seedMessages, toolSet);
       let lastResult: AgentInvokeResult<TOutput> | null = null;
       let rawMessages = [...seedMessages];
       const effectiveMaxToolCalls = (config?.limits?.maxToolCalls ?? resolved.limits.maxToolCalls ?? 10) as number;

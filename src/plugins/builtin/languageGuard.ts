@@ -6,21 +6,28 @@
  * language of its context instead of the language of its reader.
  *
  * Two hooks, because the problem has two halves:
- *   - `preModelCall` adds a system-level instruction naming the required
- *     language to every call. This is the half that actually fixes drift —
- *     prevention, on the request, where the model can still act on it.
+ *   - `userPromptSubmit` adds a system-level instruction naming the required
+ *     language right after every new user message. This is the half that
+ *     actually fixes drift — prevention, on the request, where the model can
+ *     still act on it.
  *   - `preFinalAnswer` measures the answer and, under `action: "deny"`, refuses
  *     it with a reason naming both the detected and the required language, so
  *     the loop gets a specific, actionable correction instead of a retry.
  *
+ * The instruction is written into the transcript once per user turn and never
+ * moved. It used to be re-appended as the last message of every model call
+ * (the previous copy removed): a message that moves rewrites the history on
+ * every call, so the provider's prompt cache missed from its old position on,
+ * on Claude every signed thinking block after it stopped verifying, and on
+ * strict open-weight chat templates a system message that is not first is an
+ * error. Earlier copies stay where they are; the newest one is the one in force.
+ *
  * `deny` is a BACKSTOP FOR DRIFT, not a gate you can demonstrate on demand.
- * The instruction the first hook adds is the last message on the wire, so it
- * outranks a user asking for another language: measured against a real model,
- * five of five attempts to force a mismatch came back in the required language
- * and the refusal never fired. That is the design working — prevention is the
- * fix, enforcement is the safety net for the long tail where it slips. Enable
- * `deny` for that tail, not for a guarantee, and pin `detect` if you need a
- * deterministic test.
+ * The instruction follows the user's own message, so it outranks a user asking
+ * for another language in that message. That is the design working —
+ * prevention is the fix, enforcement is the safety net for the long tail where
+ * it slips. Enable `deny` for that tail, not for a guarantee, and pin `detect`
+ * if you need a deterministic test.
  *
  * Note what is deliberately NOT done. `preFinalAnswer` does not rewrite the
  * answer: translating locally would return text the model never wrote and
@@ -39,7 +46,6 @@
  */
 
 import type { AgentPlugin, HookContext } from "../types.js";
-import type { Message } from "../../types.js";
 
 export type LanguageGuardConfig = {
   /**
@@ -226,28 +232,13 @@ export function languageGuard(config: LanguageGuardConfig): AgentPlugin {
     failureMode: "open",
 
     hooks: {
-      preModelCall: ({ messages }, ctx) => {
+      // Once per user turn, written after the user's message (as plugin context)
+      // and left there. See the header for why it is no longer re-appended to
+      // every call.
+      userPromptSubmit: (_input, ctx) => {
         const tag = required(ctx);
         if (!tag) return undefined;
-        const instruction = instructionFor(tag);
-
-        const marker = (message: Message) => (message as Record<string, unknown>).__languageGuard === name;
-        const existing = messages.filter(marker);
-        // Idempotent: the loop calls this hook once per iteration over messages
-        // that may already carry the instruction, and appending each time would
-        // grow the prompt without bound.
-        if (existing.length === 1 && existing[0] === messages[messages.length - 1] && existing[0].content === instruction) {
-          return undefined;
-        }
-
-        const rest = messages.filter((message) => !marker(message));
-        // Appended rather than prepended: the instruction competes with the
-        // language of tool output and retrieved documents that sit late in the
-        // transcript, and recency is what wins that competition. It also leaves
-        // any existing leading system message exactly where the provider wants it.
-        return {
-          messages: [...rest, { role: "system", content: instruction, __languageGuard: name } as Message],
-        };
+        return { additionalContext: instructionFor(tag) };
       },
 
       preFinalAnswer: ({ content }, ctx) => {

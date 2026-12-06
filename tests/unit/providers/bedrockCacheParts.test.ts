@@ -164,11 +164,15 @@ describe("the system checkpoint sits after the static system prompt", () => {
     expect(body.system).toEqual([{ text: "static rules" }, CP, { text: "changes every turn" }]);
   });
 
-  it("a system message added after the conversation began is per-turn too", async () => {
+  it("a system message added after the conversation began stays at its place as reminder text, never in `system`", async () => {
     const body = await sent({ messages: [system("rules"), { role: "user", content: "hi" }, system("Answer in French.")] }, { enabled: true });
-    expect(body.system).toEqual([{ text: "rules" }, CP, { text: "Answer in French." }]);
-    // Only the user message is left in `messages`.
+    // `system` is the same as without it: the cached head does not move.
+    expect(body.system).toEqual([{ text: "rules" }, CP]);
+    // Converse has no system turn: the notice joins the user turn (the roles must alternate).
     expect(body.messages).toHaveLength(1);
+    expect(body.messages[0].role).toBe("user");
+    const texts = body.messages[0].content.filter((block: any) => typeof block.text === "string").map((block: any) => block.text);
+    expect(texts).toEqual(["hi", "<system-reminder>\nAnswer in French.\n</system-reminder>"]);
   });
 
   it("with no static system prompt there is nothing to checkpoint in `system`", async () => {

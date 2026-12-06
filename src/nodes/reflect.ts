@@ -256,19 +256,21 @@ export function createReflectionNode(opts: SmartAgentOptions, resolved: Resolved
     // Rebuild the live message list. The reflection ask is a transient probe and
     // the model's reply is never committed as a real assistant turn — it lives in
     // `state.reflections`. Here we (1) drop any prior ask message and (2) mirror
-    // the most recent reflections as compact `system` "agent_reflection" messages
-    // so the main model can see them next turn without them joining the
-    // tool_calls chain.
+    // the new reflection as a compact `system` "agent_reflection" message so the
+    // main model can see it next turn without it joining the tool_calls chain.
     const nextMessages = stripReflectionAskMessages([...(state.messages as any[])]);
     const reflections = [...(state.reflections || []), record];
 
-    // Keep only last N reflections as live system messages; older ones stay in
-    // `state.reflections` for persistence/UI but are pruned from the prompt.
-    const kept = reflections.slice(-Math.max(1, resolved.keepLast));
-    const prunedMessages = nextMessages.filter(
-      (m: any) => !(m?.role === "system" && m?.name === REFLECTION_SYSTEM_NAME),
-    );
-    for (const r of kept) {
+    // Append-only: earlier reflection messages stay where they were written.
+    // Removing them and re-appending the last N at the tail rewrote the history
+    // on every reflection — the provider's prompt cache missed from the first
+    // moved message on, and on Claude every signed thinking block after it no
+    // longer verified. `keepLast` caps how many are written in one pass; older
+    // ones leave the model view at the next compaction boundary.
+    const fresh = reflections.slice(-Math.max(1, resolved.keepLast))
+      .filter((r) => !nextMessages.some((m: any) => m?.role === "system" && m?.name === REFLECTION_SYSTEM_NAME && m?.metadata?.reflectionId === r.id));
+    const prunedMessages = nextMessages;
+    for (const r of fresh) {
       prunedMessages.push({
         role: "system",
         name: REFLECTION_SYSTEM_NAME,

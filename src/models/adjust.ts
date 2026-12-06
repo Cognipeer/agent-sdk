@@ -22,7 +22,9 @@ export type ParsedModelErrorKind =
   | "thinking_adaptive_unsupported"
   | "thinking_off_between_tools"
   | "thinking_disabled_unsupported"
-  | "temperature_thinking";
+  | "temperature_thinking"
+  | "thinking_binding_unsupported"
+  | "mid_conversation_system_unsupported";
 
 export type ParsedModelError = {
   kind: ParsedModelErrorKind;
@@ -124,6 +126,17 @@ export function parseModelError(text: string): ParsedModelError | undefined {
     return { kind: "chat_tools_effort", message };
   }
 
+  // Message shapes (Anthropic): the thinking binding control, or its beta header, is
+  // not taken by this model or platform; a `role: "system"` entry in `messages` is not.
+  if (m.includes("block_binding") || m.includes("prefix_mismatch_behavior") || m.includes("thinking-binding-controls")) {
+    return { kind: "thinking_binding_unsupported", param: "thinking.block_binding", message };
+  }
+  if (/role\s*['"`]?system['"`]?\s*(?:is\s+)?not\s+(?:supported|allowed|permitted)/.test(m)
+    || /system messages? (?:are|is) (?:not supported|only (?:supported|allowed) at the (?:start|beginning))/.test(m)
+    || /messages\.\d+\.role[^.]*system/.test(m)) {
+    return { kind: "mid_conversation_system_unsupported", message };
+  }
+
   // Anthropic thinking forms.
   if (m.includes("between_tools") && m.includes("thinking")) return { kind: "thinking_off_between_tools", message };
   if (m.includes("thinking.type.enabled") && m.includes("not supported")) return { kind: "thinking_enabled_unsupported", message };
@@ -204,6 +217,10 @@ export function patchFromParsedError(parsed: ParsedModelError, endpoint: string 
       return { patch: { reasoning: { off: null } }, adjustment: "thinking-off:none" };
     case "temperature_thinking":
       return { patch: { sampling: { temperature: "unsupported" } }, adjustment: "drop:temperature" };
+    case "thinking_binding_unsupported":
+      return { patch: { messages: { thinkingBinding: false } }, adjustment: "thinking-binding:off" };
+    case "mid_conversation_system_unsupported":
+      return { patch: { messages: { midConversationSystem: false } }, adjustment: "mid-conversation-system:inline" };
     case "default_only":
       if (param === "temperature") return { patch: { sampling: { temperature: "default-only" } }, adjustment: "temperature:default-only" };
       return { patch: { dropParams: [parsed.param ?? param] }, adjustment: `drop:${parsed.param ?? param}` };

@@ -114,7 +114,8 @@ function getActiveSummarizationThreshold(opts: AgentOptions): number | undefined
 function shouldSignalSummarization(state: AgentState, threshold: number): "trigger" | "skip" {
   const tokCountMessages = (state.messages || []).filter((message: any) => {
     if (isSyntheticSummaryMessage(message)) return false;
-    if (message.role === 'system' && (message.name === 'context_summary' || message.name === 'memory_context')) return false;
+    if (message.name === 'context_summary' && (message.role === 'user' || message.role === 'system')) return false;
+    if (message.role === 'system' && message.name === 'memory_context') return false;
     return true;
   });
   const tokenCount = countMessagesTokens(tokCountMessages);

@@ -26,7 +26,7 @@ describe("anthropic thinking form", () => {
   it("sends adaptive + output_config.effort for 5.x (minimal -> low)", async () => {
     const { p, bodies } = make("claude-haiku-5-5", [{ status: 200, body: OK }]);
     await p.complete(req({ reasoning: { effort: "minimal" }, temperature: 0.2 }));
-    expect(bodies[0].thinking).toEqual({ type: "adaptive", display: "summarized" });
+    expect(bodies[0].thinking).toEqual({ type: "adaptive", display: "summarized", block_binding: { prefix_mismatch_behavior: "drop_block" } });
     expect(bodies[0].output_config).toEqual({ effort: "low" });
     expect(bodies[0].temperature).toBeUndefined();
   });

@@ -332,15 +332,17 @@ describe("detectLanguage", () => {
 // ─── languageGuard: hooks ────────────────────────────────────────────────────
 
 describe("languageGuard", () => {
-  it('instructs on every model call and does NOT deny a mismatch under "instruct"', async () => {
+  it('instructs on every user message and does NOT deny a mismatch under "instruct"', async () => {
     const { run, events } = harness([languageGuard({ language: "tr" })]);
 
-    const call = await run.runGate("preModelCall", modelInput([{ role: "user", content: "Summarize this" }]));
-    expect(call.decision).toBe("allow");
-    expect(call.mutated).toBe(true);
-    const injected = call.input.messages[call.input.messages.length - 1];
-    expect(injected.role).toBe("system");
-    expect(injected.content).toContain("Turkish (tr)");
+    const message = { role: "user", content: "Summarize this" };
+    const prompt = await run.runGate("userPromptSubmit", { text: "Summarize this", content: "Summarize this", attachments: [], message });
+    expect(prompt.decision).toBe("allow");
+    // Context for the transcript (written once, after this user message), not an edit of the user's words.
+    expect(prompt.input.content).toBe("Summarize this");
+    const added = (prompt.collected.additionalContext ?? []) as string[];
+    expect(added).toHaveLength(1);
+    expect(added[0]).toContain("Turkish (tr)");
 
     // The instruction is the fix; the final answer is only reported on.
     const final = await run.runGate("preFinalAnswer", { content: ENGLISH });
@@ -352,14 +354,13 @@ describe("languageGuard", () => {
     });
   });
 
-  it("re-instructing the same transcript does not stack instructions", async () => {
+  it("never rewrites the messages of a model call (that would move the cached prefix)", async () => {
     const { run } = harness([languageGuard({ language: "tr" })]);
 
-    const first = await run.runGate("preModelCall", modelInput([{ role: "user", content: "Merhaba" }]));
-    const second = await run.runGate("preModelCall", modelInput(first.input.messages));
+    const call = await run.runGate("preModelCall", modelInput([{ role: "user", content: "Merhaba" }]));
 
-    expect(second.mutated).toBe(false);
-    expect(second.input.messages).toHaveLength(2);
+    expect(call.mutated).toBe(false);
+    expect(call.input.messages).toHaveLength(1);
   });
 
   it('denies a mismatched answer under "deny", naming both languages', async () => {

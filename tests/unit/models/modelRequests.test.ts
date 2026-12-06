@@ -91,7 +91,7 @@ describe("Claude 5.x wire", () => {
   it.each(["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"])("%s: no sampling params, adaptive + effort", async (model) => {
     const { p, bodies } = anthropicSpy(model);
     await p.complete({ messages: msgs, temperature: 0.2, topP: 0.9, reasoning: { effort: "max" }, extra: { top_k: 5 } });
-    expect(bodies[0].thinking).toEqual({ type: "adaptive", display: "summarized" });
+    expect(bodies[0].thinking).toEqual({ type: "adaptive", display: "summarized", block_binding: { prefix_mismatch_behavior: "drop_block" } });
     expect(bodies[0].output_config).toEqual({ effort: "max" });
     for (const k of ["temperature", "top_p", "top_k"]) expect(bodies[0][k], k).toBeUndefined();
   });
@@ -100,7 +100,8 @@ describe("Claude 5.x wire", () => {
     await p.complete({ messages: msgs, temperature: 0.2, topP: 0.9 });
     expect(bodies[0].temperature).toBeUndefined();
     expect(bodies[0].top_p).toBeUndefined();
-    expect(bodies[0].thinking).toBeUndefined();
+    // The model thinks by default; the SDK states that thinking only to ask for drop_block.
+    expect(bodies[0].thinking).toEqual({ type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } });
   });
   it("older Claude keeps sampling when thinking is off and strips it when on", async () => {
     const { p, bodies } = anthropicSpy("claude-sonnet-4-5");

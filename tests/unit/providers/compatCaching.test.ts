@@ -26,7 +26,7 @@ function stub() {
 
 async function compatBody(
   messages: UnifiedMessage[],
-  extra: { prompt_caching?: PromptCachingConfig; replayReasoningContent?: boolean } = {},
+  extra: { prompt_caching?: PromptCachingConfig; replayReasoningContent?: boolean; midConversationSystem?: boolean } = {},
   req: Partial<ChatCompletionRequest> = {},
 ): Promise<any> {
   const { bodies, fetchImpl } = stub();
@@ -127,10 +127,25 @@ describe("OpenAI-compatible prompt caching", () => {
       { role: "system", content: "reminder" },
     ];
     const body = await compatBody(messages, { prompt_caching: { enabled: true, strategy: "static" } });
-    expect(body.messages[0].content).toBe("rules");
-    expect(body.messages[1].content).toEqual([{ type: "text", text: "persona a" }, { type: "text", text: "persona b", cache_control: EPH }]);
-    expect(body.messages[3].content).toBe("reminder");
+    // A strict chat template takes a system message only first: the leading ones are one message,
+    // marked at its end, and a later one is reminder text on the user turn.
+    expect(body.messages[0]).toMatchObject({ role: "system" });
+    expect(body.messages[0].content).toEqual([
+      { type: "text", text: "rules" },
+      { type: "text", text: "\n\n" },
+      { type: "text", text: "persona a" },
+      { type: "text", text: "persona b", cache_control: EPH },
+    ]);
+    expect(body.messages).toHaveLength(2);
+    expect(body.messages[1]).toMatchObject({ role: "user", content: "hi\n\n<system-reminder>\nreminder\n</system-reminder>" });
     expect(countCC(body)).toBe(1);
+
+    // `midConversationSystem: true` sends them as they are, at their place.
+    const kept = await compatBody(messages, { prompt_caching: { enabled: true, strategy: "static" }, midConversationSystem: true });
+    expect(kept.messages[0].content).toBe("rules");
+    expect(kept.messages[1].content).toEqual([{ type: "text", text: "persona a" }, { type: "text", text: "persona b", cache_control: EPH }]);
+    expect(kept.messages[3]).toMatchObject({ role: "system", content: "reminder" });
+    expect(countCC(kept)).toBe(1);
   });
 
   it("no system prompt: static adds nothing, auto marks only the tail", async () => {
