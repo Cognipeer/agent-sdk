@@ -33,6 +33,24 @@
     "xhigh": 24576,
     "max": 24576
   },
+  "messageCapabilities": [
+    {
+      "id": "claude-preserved-thinking",
+      "match": "^claude-(?:(?:fable|mythos)-5[-.][12]|(?:opus|sonnet|haiku)-5[-.]5)(?!\\d)",
+      "midConversationSystem": true,
+      "thinkingBinding": true,
+      "source": "docs",
+      "note": "Claude Fable/Mythos 5.1-5.2, Opus/Sonnet/Haiku 5.5: role:system entries in messages (GA, no header) and thinking.block_binding (beta thinking-binding-controls-2026-08-01, adaptive thinking only)."
+    },
+    {
+      "id": "claude-mid-conversation-system",
+      "match": "^claude-(?:opus-5|fable-5|mythos-5|opus-4[-.]8)(?!\\d)",
+      "midConversationSystem": true,
+      "thinkingBinding": false,
+      "source": "docs",
+      "note": "Claude Opus 5, Fable 5, Mythos 5, Opus 4.8: role:system entries in messages; no block_binding control. Not Claude Sonnet 5 or Haiku 5."
+    }
+  ],
   "rules": [
     {
       "id": "openai-chat-models",

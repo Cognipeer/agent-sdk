@@ -56,6 +56,33 @@ export type ModelRule = {
   chatTools: { reasoning: "any" | "force-none" };
   /** Request fields to leave out, learned from a provider 400 (not used in the shipped JSON). */
   dropParams?: string[];
+  /**
+   * How the conversation may be shaped on the wire. Not set in `rules`: resolved
+   * from `messageCapabilities` (see `MessageCapabilities`) and learned patches.
+   */
+  messages?: MessageCapabilities;
+  source: RuleSource;
+  note: string;
+};
+
+/**
+ * What a model accepts in the message list beyond plain user/assistant turns.
+ * Both default to false: a model the table does not know gets the form every
+ * model accepts (a later system message becomes `<system-reminder>` user text,
+ * and thinking blocks are sent without a binding control).
+ */
+export type MessageCapabilities = {
+  /** `role: "system"` entries inside `messages` (Anthropic, after a user turn). */
+  midConversationSystem?: boolean;
+  /** `thinking.block_binding` (Anthropic beta `thinking-binding-controls-2026-08-01`, adaptive thinking only). */
+  thinkingBinding?: boolean;
+};
+
+/** A model-rules.json `messageCapabilities` entry, first match wins. */
+export type MessageCapabilityRule = MessageCapabilities & {
+  id: string;
+  /** Case-insensitive regex tested against the normalised candidate ids (see `modelIdCandidates`). */
+  match: string;
   source: RuleSource;
   note: string;
 };
@@ -100,6 +127,8 @@ export type ModelRules = {
   rules: ModelRule[];
   /** Open-weight reasoning profiles, first match wins (absent in a hand-built table). */
   reasoningProfiles?: ReasoningProfile[];
+  /** Message-shape capabilities per model id, first match wins (absent in a hand-built table). */
+  messageCapabilities?: MessageCapabilityRule[];
 };
 
 /** A sparse override merged over a rule (what a provider 400 teaches us). */
@@ -109,6 +138,7 @@ export type RulePatch = {
   maxTokensParam?: MaxTokensParam;
   chatTools?: Partial<ModelRule["chatTools"]>;
   dropParams?: string[];
+  messages?: MessageCapabilities;
 };
 
 export type ResolvedModelRule = ModelRule & {
@@ -185,7 +215,30 @@ export function mergeRulePatch<T extends RulePatch>(base: T, patch: RulePatch | 
   if (patch.chatTools) out.chatTools = { ...(base.chatTools ?? {}), ...patch.chatTools };
   if (patch.maxTokensParam) out.maxTokensParam = patch.maxTokensParam;
   if (patch.dropParams) out.dropParams = [...new Set([...(base.dropParams ?? []), ...patch.dropParams])];
+  if (patch.messages) out.messages = { ...(base.messages ?? {}), ...patch.messages };
   return out;
+}
+
+const capabilityRegex = new Map<string, RegExp>();
+
+/**
+ * The message-shape capabilities of a model (model-rules.json
+ * `messageCapabilities`, first match wins); empty when the table does not know it.
+ */
+export function resolveMessageCapabilities(model: string | undefined): MessageCapabilities {
+  const ids = modelIdCandidates(model);
+  if (ids.length === 0) return {};
+  for (const entry of MODEL_RULES.messageCapabilities ?? []) {
+    let re = capabilityRegex.get(entry.id);
+    if (!re) {
+      re = new RegExp(entry.match, "i");
+      capabilityRegex.set(entry.id, re);
+    }
+    if (ids.some((id) => re.test(id))) {
+      return { midConversationSystem: !!entry.midConversationSystem, thinkingBinding: !!entry.thinkingBinding };
+    }
+  }
+  return {};
 }
 
 // ─── Learned adjustments ─────────────────────────────────────────────────────
@@ -275,7 +328,7 @@ export function resolveModelRule(opts: { provider?: string; model?: string; patc
     const notClaude = (opts.provider ?? "").toLowerCase() === "bedrock" && bedrockModelFamily(opts.model) === "other";
     rule = matchRule(notClaude ? "other" : families[0], ids, true) ?? MODEL_RULES.rules[MODEL_RULES.rules.length - 1];
   }
-  let effective: ModelRule = rule;
+  let effective: ModelRule = { ...rule, messages: resolveMessageCapabilities(opts.model) };
   const known = opts.model ? learned.get(learnedKey(opts.provider, opts.model, opts.scope))?.patch : undefined;
   if (known) effective = mergeRulePatch(effective, known);
   if (opts.patch) effective = mergeRulePatch(effective, opts.patch);

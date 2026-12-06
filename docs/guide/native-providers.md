@@ -307,6 +307,26 @@ Cache hit/miss tokens flow back through `response.usage.cachedInputTokens` and `
 
 When NOT to enable caching: short-lived runs (less than ~1k tokens of stable prefix), workflows whose system prompt is rewritten every turn, or test environments where you do not want cache eviction noise polluting traces.
 
+### Later system messages and thinking
+
+The agent writes context (memory notices, plugin context, reminders) into the conversation where it arises, as system messages. The leading system messages are the system prompt; the providers place later ones as follows, without ever moving them into the top-level system field (that would rewrite the head of every later request):
+
+| Provider | A system message after the first user message |
+| --- | --- |
+| OpenAI, Azure | sent as it is |
+| Anthropic | a `role: "system"` entry on models that take one (Opus 5/5.5, Opus 4.8, Fable/Mythos 5.x, Sonnet/Haiku 5.5), when it directly follows a user turn and nothing but an assistant turn follows it; several in a row are one entry. Otherwise `<system-reminder>` text appended to the previous user message, or a user message of its own |
+| Bedrock Converse | `<system-reminder>` text on the user side; adjoining user turns are joined (roles must alternate) |
+| Vertex (Gemini) | `systemInstruction` holds the leading prompt only; later ones are `<system-reminder>` text on the user side |
+| OpenAI-compatible | `<system-reminder>` text on the user side, and several leading system messages joined into one (strict chat templates such as Qwen3.5 take a system message only first). `midConversationSystem: true` sends them as they are |
+
+The same history always renders to the same request, so the prompt cache holds between calls.
+
+A Claude model that answers "role 'system' is not supported" is learned and gets reminder text from then on.
+
+**Thinking binding (Claude Fable/Mythos 5.1–5.2, Opus/Sonnet/Haiku 5.5).** A signed thinking block is valid only in the conversation it was produced in. With adaptive thinking these requests send `thinking.block_binding: { prefix_mismatch_behavior: "drop_block" }` and the `thinking-binding-controls-2026-08-01` beta, so a block whose prefix changed is dropped instead of failing the request. The beta values share one `anthropic-beta` header.
+
+When a request is still refused for its thinking (a platform without the control, an invalid signature), it is sent once more without replayed thinking, and those blocks are not sent again. A platform that refuses the control itself is learned and gets requests without it.
+
 ## Retry & backoff
 
 Native providers retry transient failures automatically. Defaults retry on `429` and `5xx` with exponential backoff and honour `Retry-After`. Configure per provider:

@@ -406,7 +406,8 @@ describe('through the smart agent', () => {
       name: 'SummarizerGuardAgent',
       model,
       tools: [fetchTool()],
-      summarization: { enable: true, maxTokens: 350, summaryPromptMaxTokens: 2000, ...summarization },
+      // The scripted model answers anything but the transcript prompt as an agent turn.
+      summarization: { enable: true, maxTokens: 350, summaryPromptMaxTokens: 2000, reuseAgentPrefix: false, ...summarization },
       limits: { maxToolCalls: 5 },
     } as any);
     const result = await agent.invoke({ messages: [{ role: 'user', content: 'Fetch a, b and c.' }] }, {

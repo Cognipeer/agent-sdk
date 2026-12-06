@@ -49,6 +49,7 @@ Important fields:
 - `summarization.summaryTriggerTokens` — token threshold that triggers compaction; falls back to `maxTokens`, then to `limits.maxContextTokens`
 - `summarization.outputMaxTokens` — output cap of the summarizer call (default `8192`, `0` sends none). If the model rejects it with `max_tokens_too_large`, the pass retries once with the stated limit, or with no cap. A reply cut off at an output limit, empty, or JSON without summary fields ends the pass `skipped` with `status: "fallback"`: nothing is replaced and the previous summary stays
 - `summarization.reasoningEffort` — effort of the summarizer call (default `"none"`)
+- `summarization.reuseAgentPrefix` — ask for the summary as a continuation of the agent's own last call, so the provider's prompt cache covers it (default `true`; output cap 16384 unless `outputMaxTokens` is set). Not used with `promptTemplate`, `reasoningEffort`, a LangChain model or a structured-output agent; see below
 - `summarization.summaryMode` — `"incremental"` (default) chains the prior summary; `"full_rewrite"` discards it
 - `summarization.summaryPromptMaxTokens` — caps the summarization prompt size
 - `summarization.integrityCheck` — verifies stable facts survive across passes (default `true`)
@@ -83,6 +84,21 @@ Compaction never runs while the transcript ends inside an unfinished tool exchan
 When large tool outputs are summarized and archived, the runtime keeps a recovery path through `get_tool_response`.
 
 That means an autonomous agent can continue with compact context, then fetch raw evidence again if it later needs the original output.
+
+## How the summary reaches the model
+
+Every request of a conversation should only grow at its end. Providers cache a request by its prefix (tools, then system, then messages), and Claude 5.5 / Fable 5.1+ bind each signed thinking block to the exact conversation before it. Anything written into the head of the request, or moved between calls, costs the cache from that point and invalidates the thinking after it.
+
+So the runtime keeps the head fixed:
+
+- **The summary is a user message** (`name: "context_summary"`, its text in `<context_summary>` tags followed by a note that it is context, not a new request). It sits at the compaction boundary, where the run was when it was summarized. If the history was summarized before the model answered the latest user message, it goes before that message. Only the latest summary is shown.
+- **Memory notices, plugin context, the language guard and reflections** are written into the conversation where they arise. They are never put into the system prompt. A provider that does not take a system message there gets them as `<system-reminder>` text on the user side (see [Native providers](/guide/native-providers/#later-system-messages-and-thinking)).
+- **Compaction is the one place where earlier messages change.** Tool results before the boundary are archived and older notices are dropped, so each compaction costs the cache once, from the first changed message on. Signed thinking before the boundary is not sent again. On models without the binding, the open tool round's thinking stays (a continuing tool loop needs it).
+- **The summary itself rides on the cache** (`reuseAgentPrefix`). The summarizer sends the agent's last request unchanged, the messages after it, and one user message asking for the JSON summary. It uses the same tools, `tool_choice` and reasoning settings, because a change to any of them invalidates the cached messages. A reply that calls a tool, is cut off, is empty or lacks the summary fields is discarded (its usage is booked), and the separate summary prompt runs instead.
+
+`result.state.messages` keeps the raw transcript, including the `summarize_context` exchange. `result.messages` is the view the model saw, with the summary as a user message. Either can be sent back as the next turn's history.
+
+> `get_tool_response` is added to the tool list at the first compaction, so that one request also misses the cache for the system prompt and the tool definitions.
 
 ## User directives
 

@@ -21,6 +21,8 @@ import { VertexProvider } from "../../../src/providers/vertex.js";
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
 const SUMMARIZED = { type: "adaptive", display: "summarized" };
+/** The same on a model that takes `thinking.block_binding` (Claude 5.5, Fable/Mythos 5.1+): the SDK asks to drop, not refuse, a block whose history changed. */
+const SUMMARIZED_BOUND = { ...SUMMARIZED, block_binding: { prefix_mismatch_behavior: "drop_block" } };
 
 /** Claude ids that think by default. */
 const DEFAULT_ON = [
@@ -325,7 +327,7 @@ describe("AnthropicProvider", () => {
   it("sends the summarized display with the provider's own max_tokens and no output_config", async () => {
     const { fn, calls } = recorder(() => json(MESSAGE_OK));
     await anthropic(fn).complete({ model: "claude-sonnet-5-5", messages: msgs, reasoning: { includeThoughts: true } });
-    expect(calls[0].body.thinking).toEqual(SUMMARIZED);
+    expect(calls[0].body.thinking).toEqual(SUMMARIZED_BOUND);
     expect(calls[0].body.output_config).toBeUndefined();
     // The adaptive default, not an effort's floor.
     expect(calls[0].body.max_tokens).toBe(16384);
@@ -341,7 +343,7 @@ describe("AnthropicProvider", () => {
   it("a caller's own maxTokens is a hard cap and stays", async () => {
     const { fn, calls } = recorder(() => json(MESSAGE_OK));
     await anthropic(fn).complete({ model: "claude-sonnet-5-5", messages: msgs, maxTokens: 2000, reasoning: { includeThoughts: true } });
-    expect(calls[0].body.thinking).toEqual(SUMMARIZED);
+    expect(calls[0].body.thinking).toEqual(SUMMARIZED_BOUND);
     expect(calls[0].body.max_tokens).toBe(2000);
   });
 
@@ -349,7 +351,7 @@ describe("AnthropicProvider", () => {
     const { fn, calls } = recorder(() => sse(MESSAGE_STREAM));
     for await (const _ of anthropic(fn).completeStream({ model: "claude-opus-5-5", messages: msgs, reasoning: { includeThoughts: true } })) void _;
     expect(calls[0].body.stream).toBe(true);
-    expect(calls[0].body.thinking).toEqual(SUMMARIZED);
+    expect(calls[0].body.thinking).toEqual(SUMMARIZED_BOUND);
     expect(calls[0].body.output_config).toBeUndefined();
   });
 
@@ -390,7 +392,7 @@ describe("Claude on Vertex AI", () => {
     const { fn, calls } = recorder(() => json(MESSAGE_OK));
     await vertex(fn).complete({ model: "claude-sonnet-5-5", messages: msgs, reasoning: { includeThoughts: true } });
     expect(calls[0].url).toContain("/publishers/anthropic/models/claude-sonnet-5-5:rawPredict");
-    expect(calls[0].body.thinking).toEqual(SUMMARIZED);
+    expect(calls[0].body.thinking).toEqual(SUMMARIZED_BOUND);
     expect(calls[0].body.output_config).toBeUndefined();
     expect(calls[0].body.model).toBeUndefined();
   });

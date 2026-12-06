@@ -636,6 +636,18 @@ export type OpenAICompatibleProviderConfig = ProviderTransportConfig & {
    */
   replayReasoningContent?: boolean;
   /**
+   * Send a system message that comes after the conversation began (memory,
+   * plugin context, a reflection note the agent adds) as a `system` message at
+   * its place. Default false: it is sent as `<system-reminder>` user text at the
+   * same place, and adjoining user messages are joined, because many chat
+   * templates refuse a system message anywhere but first (Qwen3.5+: "System
+   * message must be at the beginning") or require user and assistant to
+   * alternate. Either way it is never moved to the top: that would change the
+   * start of every later request and lose the server's prompt cache. The leading
+   * system prompt is always sent as it is.
+   */
+  midConversationSystem?: boolean;
+  /**
    * What answers `baseURL`. It decides how the request's `reasoning` is sent to a
    * model whose reasoning profile is known (model-rules.json
    * `reasoningProfiles`: hybrid Qwen3, Qwen3 Instruct/Coder/Thinking-2507, QwQ,

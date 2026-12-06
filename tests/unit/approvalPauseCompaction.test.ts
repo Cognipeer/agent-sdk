@@ -121,7 +121,8 @@ const pendingOf = (state: any) => (state?.pendingApprovals || []).filter((a: any
 const persist = (state: any) => JSON.parse(JSON.stringify({ ...state, agent: undefined }));
 
 describe("summarization while a run waits for an approval", () => {
-  const summarization = { enable: true, maxTokens: 350, summaryPromptMaxTokens: 2000 };
+  // The scripted model answers anything but the transcript prompt as an agent turn.
+  const summarization = { enable: true, maxTokens: 350, summaryPromptMaxTokens: 2000, reuseAgentPrefix: false };
   const history = [
     { tool_calls: [call("fetch", { id: "a" }, "c_a")] },
     { tool_calls: [call("fetch", { id: "b" }, "c_b")] },

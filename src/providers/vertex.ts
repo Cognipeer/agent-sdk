@@ -10,6 +10,7 @@ import { parseModelError } from "../models/adjust.js";
 import { resolveModelRule } from "../models/rules.js";
 import { inferMediaTypeFromUrl } from "./utils/media.js";
 import { sanitizeGeminiSchema } from "./utils/geminiSchema.js";
+import { messageText, wrapSystemNotice } from "./utils/systemNotices.js";
 import { chunkArray, assertVectorCount, requireEmbeddingModel } from "./utils/embeddings.js";
 import { VertexAnthropicProvider, vertexClaudeModelId, vertexClaudeHost, type VertexClaudeOptions } from "./vertexAnthropic.js";
 import {
@@ -326,18 +327,30 @@ export class VertexProvider extends BaseProvider {
     // tool calls seen so far.
     const callNames = new Map<string, string>();
 
+    let leading = true;
     for (const m of messages) {
       if (m.role === "assistant" && m.toolCalls?.length) {
         for (const tc of m.toolCalls) if (tc.id) callNames.set(tc.id, tc.name);
       }
 
       if (m.role === "system") {
-        const text = typeof m.content === "string"
-          ? m.content
-          : m.content.filter((p) => p.type === "text").map((p) => (p as { type: "text"; text: string }).text).join("\n");
-        if (text) systemParts.push(text);
+        const text = messageText(m);
+        if (leading) {
+          if (text) systemParts.push(text);
+          continue;
+        }
+        // A system message after the conversation began stays at its place as
+        // `<system-reminder>` user text: Gemini has no system turn, and moving it into
+        // `systemInstruction` would change the start of every later request.
+        mergingToolResults = false;
+        if (!text.trim()) continue;
+        const previous = contents[contents.length - 1];
+        const notice = { text: wrapSystemNotice(text) };
+        if (previous?.role === "user" && !previous.parts.some((part: any) => part?.functionResponse)) previous.parts.push(notice);
+        else contents.push({ role: "user", parts: [notice] });
         continue;
       }
+      leading = false;
 
       // Gemini expects every functionResponse part answering a single model
       // turn's (possibly multiple) functionCall parts to be batched into ONE

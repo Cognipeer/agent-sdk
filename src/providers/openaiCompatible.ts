@@ -16,6 +16,7 @@ import type {
 import type { ResolvedModelRule, RulePatch } from "../models/rules.js";
 import { leavesReasoningSeparator, normalizeServerType, planServingReasoning, type ServerType } from "../models/serving.js";
 import { stripAnswerSeparator, stripStreamSeparator } from "./utils/reasoningSeparator.js";
+import { inlineSystemNotices, mergeConsecutiveUserMessages, mergeLeadingSystemMessages, splitLeadingSystem } from "./utils/systemNotices.js";
 
 /** Anthropic allows 4 cache breakpoints per request; OpenRouter and LiteLLM forward the same limit. */
 const MAX_CACHE_MARKERS = 4;
@@ -98,6 +99,21 @@ export function applyCacheMarkers(
   return out;
 }
 
+/**
+ * The messages as a strict chat template takes them: the leading system
+ * messages as one system message (Qwen3.5+ takes a system message only as the
+ * very first message), every later system message as `<system-reminder>` user
+ * text at its place, adjoining user messages joined (templates such as Qwen3.5+
+ * answer "System message must be at the beginning", others require user and
+ * assistant to alternate). The same history always gives the same messages.
+ */
+export function shapeForStrictTemplates(messages: UnifiedMessage[]): UnifiedMessage[] {
+  const { leading, rest } = splitLeadingSystem(messages);
+  const head = mergeLeadingSystemMessages(leading);
+  const shaped = mergeConsecutiveUserMessages(inlineSystemNotices(rest));
+  return shaped === rest && head === leading ? messages : [...head, ...shaped];
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -116,6 +132,8 @@ export class OpenAICompatibleProvider extends OpenAIProvider {
   private readonly promptCachingEnabled: boolean;
   private readonly promptCaching: Required<Omit<PromptCachingConfig, "enabled">>;
   private readonly replayReasoningContent: boolean;
+  /** Send later system messages as they are (see `OpenAICompatibleProviderConfig.midConversationSystem`). */
+  private readonly midConversationSystem: boolean;
   /** What answers `baseURL` (`serverType`, normalised): decides the reasoning wire form. */
   readonly serverType: ServerType;
   private readonly stripsReasoningSeparator: boolean;
@@ -149,6 +167,7 @@ export class OpenAICompatibleProvider extends OpenAIProvider {
       ttl: config.prompt_caching?.ttl ?? "5m",
     };
     this.replayReasoningContent = config.replayReasoningContent === true;
+    this.midConversationSystem = config.midConversationSystem === true;
     this.serverType = normalizeServerType(config.serverType);
     this.stripsReasoningSeparator = leavesReasoningSeparator(this.serverType);
   }
@@ -194,11 +213,22 @@ export class OpenAICompatibleProvider extends OpenAIProvider {
     if (request.reasoning?.providerExtras) mergeFields(body, request.reasoning.providerExtras);
   }
 
-  /** Adds this provider's cache markers (when `prompt_caching` is on) before the body is built. */
+  /**
+   * Shapes the messages for the server before the body is built: a system message
+   * after the conversation began becomes `<system-reminder>` user text at its place
+   * and adjoining user messages are joined (unless `midConversationSystem`), then
+   * this provider's cache markers go on (when `prompt_caching` is on).
+   */
   protected override buildRequestBody(request: ChatCompletionRequest, stream: boolean, overlay?: RulePatch): Record<string, any> {
-    if (!this.promptCachingEnabled) return super.buildRequestBody(request, stream, overlay);
-    const messages = applyCacheMarkers(request.messages, this.promptCaching);
+    let messages = this.midConversationSystem ? request.messages : shapeForStrictTemplates(request.messages);
+    if (this.promptCachingEnabled) messages = applyCacheMarkers(messages, this.promptCaching);
     return super.buildRequestBody(messages === request.messages ? request : { ...request, messages }, stream, overlay);
+  }
+
+  /** The Responses API takes system input anywhere, but a compatible server may not: same shaping as Chat Completions. */
+  protected override buildResponsesBody(request: ChatCompletionRequest, overlay?: RulePatch, opts?: { replayReasoning?: boolean }): Record<string, any> {
+    const messages = this.midConversationSystem ? request.messages : shapeForStrictTemplates(request.messages);
+    return super.buildResponsesBody(messages === request.messages ? request : { ...request, messages }, overlay, opts);
   }
 
   /**

@@ -593,6 +593,19 @@ export type SmartAgentSummarizationConfig = {
    * budget as the summary itself. Set a level to let a reasoning model think first.
    */
   reasoningEffort?: NonNullable<NativeReasoningConfig["effort"]>;
+  /**
+   * Ask for the summary as a continuation of the agent's own last model call
+   * (same tools, same call options, the same messages, then one more user message
+   * with the request), so the provider reads the conversation from its prompt
+   * cache instead of a separate prompt at the full input price. Default true. Used
+   * when that call made tool calls whose results are still the newest turn of the
+   * transcript, asked for no reply format, and neither `promptTemplate` nor
+   * `reasoningEffort` is set (the call keeps the agent's reasoning setting: another
+   * one would void the cache); otherwise, and when the reply is not a usable
+   * summary (a tool call, no JSON, cut off), the summarizer sends its own prompt
+   * as before.
+   */
+  reuseAgentPrefix?: boolean;
 };
 
 export type SmartAgentBudgetConfig = {
@@ -706,9 +719,9 @@ export type SmartAgentCustomProfileConfig = {
 
 export type ProfileConfig = {
   limits: Required<AgentLimits>;
-  // `outputMaxTokens` / `reasoningEffort` stay optional here: the summarizer applies their defaults.
-  summarization: Required<Omit<SmartAgentSummarizationConfig, "outputMaxTokens" | "reasoningEffort">> &
-    Pick<SmartAgentSummarizationConfig, "outputMaxTokens" | "reasoningEffort">;
+  // `outputMaxTokens` / `reasoningEffort` / `reuseAgentPrefix` stay optional here: the summarizer applies their defaults.
+  summarization: Required<Omit<SmartAgentSummarizationConfig, "outputMaxTokens" | "reasoningEffort" | "reuseAgentPrefix">> &
+    Pick<SmartAgentSummarizationConfig, "outputMaxTokens" | "reasoningEffort" | "reuseAgentPrefix">;
   context: Required<SmartAgentContextConfig> & { budget: Required<SmartAgentBudgetConfig> };
   planning: Required<SmartAgentPlanningConfig>;
   memory: Required<Omit<SmartAgentMemoryConfig, "store">> & { store?: MemoryStore };

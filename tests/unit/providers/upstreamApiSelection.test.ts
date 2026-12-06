@@ -167,12 +167,12 @@ describe("Claude visible thinking", () => {
   };
 
   it("sets thinking.display=summarized by default and when includeThoughts is true", async () => {
-    expect((await run({ effort: "medium" })).body.thinking).toEqual({ type: "adaptive", display: "summarized" });
+    expect((await run({ effort: "medium" })).body.thinking).toEqual({ type: "adaptive", display: "summarized", block_binding: { prefix_mismatch_behavior: "drop_block" } });
     expect((await run({ effort: "medium", includeThoughts: true })).body.thinking.display).toBe("summarized");
   });
 
   it("omits display when includeThoughts is false", async () => {
-    expect((await run({ effort: "medium", includeThoughts: false })).body.thinking).toEqual({ type: "adaptive" });
+    expect((await run({ effort: "medium", includeThoughts: false })).body.thinking).toEqual({ type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } });
   });
 
   it("never touches an explicit extra.thinking", async () => {

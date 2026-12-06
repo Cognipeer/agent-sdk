@@ -10,6 +10,7 @@ import { getResolvedSmartConfig } from "../smart/runtimeConfig.js";
 import { detectVolatileContent } from "../smart/contextPilot/index.js";
 import type { PluginRunHost } from "../plugins/host.js";
 import { prepareStrictToolMenu, restoreToolCalls, type StrictRestorers } from "../smart/strictToolSchema.js";
+import { recordModelCall } from "../smart/promptFork.js";
 
 // Minimal agent node: no system prompt injection. Invokes model with messages as-is.
 /** Stands in for a reply that was nothing but a tool call cut off by the output limit. */
@@ -596,6 +597,20 @@ export function createAgentCoreNode(opts: SmartAgentOptions) {
       // transcript or the tool node sees them.
       if (shortCircuited === undefined && strictRestorers.size > 0) {
         response = restoreToolCalls(response, strictRestorers);
+      }
+
+      // The request as it went out, for a side call that continues it from the
+      // provider's prompt cache (the summarizer, see smart/promptFork).
+      if (shortCircuited === undefined && sentMessages && typeof (modelWithTools as any)?.invoke === "function") {
+        recordModelCall(runtime.model, {
+          model: modelWithTools,
+          messages: sentMessages,
+          params: invokeParams,
+          toolCallIds: (Array.isArray(response?.tool_calls) ? response.tool_calls : [])
+            .map((call: any) => call?.id)
+            .filter((id: unknown): id is string => typeof id === "string" && id.length > 0),
+          replyShaped: Boolean(responseFormat),
+        });
       }
 
       // ── Plugin gate: postModelCall ─────────────────────────────────────────
