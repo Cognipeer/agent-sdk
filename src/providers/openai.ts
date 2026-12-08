@@ -236,7 +236,8 @@ export class OpenAIProvider extends BaseProvider {
           if (tc.id) buf.id = tc.id;
           if (tc.function?.name) buf.name = tc.function.name;
           if (tc.function?.arguments) buf.arguments += tc.function.arguments;
-          partials.push({ id: buf.id, name: buf.name || undefined, arguments: tc.function?.arguments, index: idx });
+          const thoughtSignature = geminiSignatureOf(tc);
+          partials.push({ id: buf.id, name: buf.name || undefined, arguments: tc.function?.arguments, index: idx, ...(thoughtSignature ? { thoughtSignature } : {}) });
         }
         out.delta.toolCalls = partials;
       }
@@ -956,6 +957,8 @@ export class OpenAIProvider extends BaseProvider {
         id: tc.id,
         type: "function",
         function: { name: tc.name, arguments: tc.arguments },
+        // Gemini 3 (OpenAI-compatible endpoint) rejects a function call whose signature is not echoed back.
+        ...(tc.thoughtSignature ? { extra_content: { google: { thought_signature: tc.thoughtSignature } } } : {}),
       }));
     }
 
@@ -1007,11 +1010,15 @@ export class OpenAIProvider extends BaseProvider {
     const choice = json.choices?.[0];
     const message = choice?.message ?? {};
 
-    const toolCalls: ToolCall[] = (message.tool_calls ?? []).map((tc: any) => ({
-      id: tc.id,
-      name: tc.function?.name ?? "",
-      arguments: tc.function?.arguments ?? "{}",
-    }));
+    const toolCalls: ToolCall[] = (message.tool_calls ?? []).map((tc: any) => {
+      const thoughtSignature = geminiSignatureOf(tc);
+      return {
+        id: tc.id,
+        name: tc.function?.name ?? "",
+        arguments: tc.function?.arguments ?? "{}",
+        ...(thoughtSignature ? { thoughtSignature } : {}),
+      };
+    });
 
     const reasoningText = extractReasoningText(message);
 
@@ -1103,6 +1110,12 @@ function usageFromOpenAIShape(usage: any, counting: UsageCounting = "auto"): Tok
     inputTokensReported: inputReported,
     outputTokensReported: outputReported,
   };
+}
+
+/** Gemini's thought signature on an OpenAI-shaped tool call (`extra_content.google.thought_signature`). */
+function geminiSignatureOf(tc: any): string | undefined {
+  const sig = tc?.extra_content?.google?.thought_signature;
+  return typeof sig === "string" && sig ? sig : undefined;
 }
 
 /** Reasoning text as OpenAI-compatible servers spell it: `reasoning_content`
