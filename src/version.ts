@@ -1,7 +1,8 @@
+import { version } from "../package.json";
+
 /**
  * The SDK's version, for `telemetry.sdk.version` and the OTLP scope version.
- * Kept in a module of its own because the package is bundled (there is no
- * package.json to read at run time); a unit test fails when it drifts from
- * package.json, so a release bump cannot forget it.
+ * Read from package.json when the package is bundled, so a release bump that
+ * changes package.json alone is complete.
  */
-export const SDK_VERSION = "0.28.1";
+export const SDK_VERSION: string = version;
