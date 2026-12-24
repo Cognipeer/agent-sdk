@@ -20,6 +20,8 @@ The SDK ships several budget surfaces. Use them together; one budget alone is ra
 | `maxTotalOutputTokens` | unset (disabled) | Cumulative output tokens across the whole invoke. When exceeded, the loop emits a `metadata.limitBreached` event and exits gracefully. |
 | `maxCostUsd` | unset (disabled) | Cumulative cost in USD. Requires `costEstimator` on the agent options — otherwise treated as a no-op. |
 | `maxWallClockMs` | unset (disabled) | Total wall-clock time for the invoke. Equivalent to `InvokeConfig.timeoutMs` but lives on the agent definition for server-side defaults. |
+| `repeatedToolCallNotice` | 3 (`0` = off) | From this many identical tool rounds in a row (same calls, arguments and results) the model is told that it is repeating itself. |
+| `maxRepeatedToolCalls` | 10 (`0` = off) | This many identical tool rounds in a row end the run. A changed result starts the count again, unless only a measured time in it changed; set `0` for a tool that is polled and may keep giving the same answer. |
 
 ```ts
 const agent = createSmartAgent({
@@ -45,7 +47,7 @@ const agent = createSmartAgent({
 });
 ```
 
-Budget breaches surface as a `metadata` event with `limitBreached: string` and end the loop cleanly. Partial results are still returned on `result.content` and `result.state`.
+Budget breaches surface as a `metadata` event with `limitBreached: string` and end the loop cleanly. Partial results are still returned on `result.content` and `result.state`, and the reason is on `result.metadata.limitBreached`. An answer cut off by the output token limit is reported the same way (`maxOutputTokens`).
 
 ## Parallel tool execution
 

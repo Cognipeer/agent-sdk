@@ -16,7 +16,9 @@ import { captureSnapshot, restoreSnapshot } from "./utils/stateSnapshot.js";
 import { resolveToolApprovalState } from "./utils/toolApprovals.js";
 import { resolveUserQuestionState } from "./utils/userQuestions.js";
 import { createAskUserQuestionTool, ASK_USER_TOOL_NAME } from "./humanLoop.js";
-import { countMessagesTokens } from "./utils/utilTokens.js";
+import { contextTokensForThreshold, summarizationExhausted } from "./utils/contextSize.js";
+import { countRepeatedToolRounds, REPEAT_NOTICE_NAME, repeatNoticeText } from "./utils/repeatedToolCalls.js";
+import { DEFAULT_MAX_REPEATED_TOOL_CALLS, DEFAULT_REPEATED_TOOL_CALL_NOTICE } from "./smart/runtimeConfig.js";
 import { isSyntheticSummaryMessage } from "./utils/syntheticMessages.js";
 import { extractMessageText } from "./utils/content.js";
 import { StructuredOutputManager } from "./structuredOutput/manager.js";
@@ -118,17 +120,14 @@ function shouldSignalSummarization(state: AgentState, threshold: number): "trigg
     if (message.role === 'system' && message.name === 'memory_context') return false;
     return true;
   });
-  const tokenCount = countMessagesTokens(tokCountMessages);
+  const tokenCount = contextTokensForThreshold(state.messages || [], tokCountMessages, threshold);
   if (tokenCount <= threshold) return "skip";
 
   // SmartAgent already attempted and could not compress further; pressing
   // again would deadlock. Proceed with the clamped context instead. The verdict
   // only holds until the next tool result lands — that is new compressable
   // material, so the summarizer gets another chance at it.
-  if ((state.ctx as any)?.__summarizationExhausted) {
-    const exhaustedAt = (state.ctx as any)?.__summarizationExhaustedAtToolCount;
-    if (typeof exhaustedAt !== "number" || (state.toolHistory || []).length <= exhaustedAt) return "skip";
-  }
+  if (summarizationExhausted(state)) return "skip";
 
   // Fresh summary in transcript + only marginally over budget: do not
   // re-summarize. Context overhead alone can keep us 0–15% above the trigger.
@@ -301,9 +300,10 @@ export function createAgent<TOutput = unknown>(opts: AgentOptions & { outputSche
     publish(state);
     // Consumed like `__paused`: a limit ended the previous run, not this one
     // (a budget is re-checked at the top of every iteration anyway).
-    if (state.ctx?.__limitBreached) {
+    if (state.ctx?.__limitBreached || state.ctx?.__answerCutOff) {
       const nextCtx = { ...state.ctx };
       delete nextCtx.__limitBreached;
+      delete nextCtx.__answerCutOff;
       state = { ...state, ctx: Object.keys(nextCtx).length > 0 ? nextCtx : undefined } as AgentState;
     }
     if (state.ctx?.__paused) {
@@ -402,6 +402,20 @@ export function createAgent<TOutput = unknown>(opts: AgentOptions & { outputSche
         });
       }
     };
+    // The final answer stopped at the output token limit: say so, once. The text
+    // is still the run's answer and passes the same guards as any other, which is
+    // why this is not `__limitBreached` (that skips the preFinalAnswer gate).
+    const reportCutOffAnswer = async (message: any) => {
+      const finishReason = message?.response_metadata?.finish_reason
+        ?? message?.response_metadata?.finishReason
+        ?? message?.finishReason;
+      if (message?.role !== "assistant" || finishReason !== "length") return;
+      const reason = "maxOutputTokens (the answer hit the output token limit and is cut off)";
+      state = { ...state, ctx: { ...(state.ctx || {}), __answerCutOff: reason } } as AgentState;
+      await announceLimit(reason);
+    };
+    const repeatNoticeFrom = mergedLimits?.repeatedToolCallNotice ?? DEFAULT_REPEATED_TOOL_CALL_NOTICE;
+    const maxRepeatedToolCalls = mergedLimits?.maxRepeatedToolCalls ?? DEFAULT_MAX_REPEATED_TOOL_CALLS;
     // Run-scoped reflection counter. `state.reflections` accumulates across the
     // whole (possibly resumed) conversation, so it cannot back `maxPerRun`.
     let reflectionsThisRun = 0;
@@ -777,6 +791,7 @@ export function createAgent<TOutput = unknown>(opts: AgentOptions & { outputSche
 
       // Tool limit finalize gate
       if (state.ctx?.__finalizedDueToToolLimit) {
+        if (!skippingAgent && toolCalls.length === 0) await reportCutOffAnswer(lastMsg);
         break;
       }
       if (toolCallCount >= maxToolCalls && toolCalls.length > 0) {
@@ -815,6 +830,7 @@ export function createAgent<TOutput = unknown>(opts: AgentOptions & { outputSche
                 state = { ...state, ctx } as AgentState;
               }
             }
+            if (!skippingAgent && !state.ctx?.__finalizedDueToStructuredOutput) await reportCutOffAnswer(lastMsg);
             // Exit unconditionally for native: either we finalized or the
             // caller will receive the parse error via result.outputError.
             break;
@@ -839,6 +855,7 @@ export function createAgent<TOutput = unknown>(opts: AgentOptions & { outputSche
             continue;
           }
         }
+        if (!skippingAgent) await reportCutOffAnswer(lastMsg);
         break;
       }
 
@@ -851,6 +868,22 @@ export function createAgent<TOutput = unknown>(opts: AgentOptions & { outputSche
       if (state.ctx?.__awaitingUserQuestion) break;
       if (checkpointIfRequested("after_tools")) break;
       if (state.ctx?.__finalizedDueToStructuredOutput) break;
+
+      // The same calls with the same results, over and over: tell the model
+      // first, then end the run instead of spending its whole budget on them.
+      if (repeatNoticeFrom > 0 || maxRepeatedToolCalls > 0) {
+        const { count, toolNames } = countRepeatedToolRounds(state.messages, state.toolHistory);
+        if (maxRepeatedToolCalls > 0 && count >= maxRepeatedToolCalls) {
+          const reason = `maxRepeatedToolCalls (${toolNames.join(", ")} called ${count} times in a row with the same arguments and the same result)`;
+          state = { ...state, ctx: { ...(state.ctx || {}), __limitBreached: reason } } as AgentState;
+          await announceLimit(reason);
+          break;
+        }
+        if (repeatNoticeFrom > 0 && count >= repeatNoticeFrom) {
+          const notice = { role: "system", name: REPEAT_NOTICE_NAME, content: repeatNoticeText(count, toolNames) } as any;
+          state = publish({ ...state, messages: [...state.messages, notice] } as AgentState);
+        }
+      }
 
       // Post-tool reflection (piggyback). Runs only when reasoning.reflection is
       // enabled and cadence matches. Errors are swallowed inside the node so the
@@ -1420,11 +1453,15 @@ export function createAgent<TOutput = unknown>(opts: AgentOptions & { outputSche
       }
     }
 
+    const limitReason = (res.ctx as any)?.__limitBreached ?? (res.ctx as any)?.__answerCutOff;
     const result: AgentInvokeResult<TOutput> = {
       content,
       output: parsed as TOutput | undefined,
       outputError,
-      metadata: { usage: (res as any).usage },
+      metadata: {
+        usage: (res as any).usage,
+        ...(limitReason && !isTransientSummarizationExit ? { limitBreached: String(limitReason) } : {}),
+      },
       messages: res.messages,
       state: res as AgentState,
     };

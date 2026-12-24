@@ -3,6 +3,7 @@ import type { ZodSchema } from "zod";
 import { createAgent, buildHandoffTools } from "../agent.js";
 import { nanoid } from "nanoid";
 import { countMessagesTokens } from "../utils/utilTokens.js";
+import { contextTokensForThreshold } from "../utils/contextSize.js";
 import { openPluginSession } from "../plugins/session.js";
 import { createPluginTraceRecorder } from "../plugins/trace.js";
 import { createContextTools, createGetToolResponseTool, hasToolResponseRecoveryReference } from "../contextTools.js";
@@ -483,7 +484,11 @@ export function createSmartAgent<TOutput = unknown>(opts: SmartAgentOptions & { 
       const gate = await compactHost.runGate("preCompact", {
         reason: "token_pressure",
         messages: (currentState.messages || []) as any,
-        tokenCount: tokensBefore,
+        tokenCount: contextTokensForThreshold(
+          (currentState.messages || []) as any,
+          (currentState.messages || []) as any,
+          resolved.summarization.summaryTriggerTokens,
+        ),
         threshold: resolved.summarization.summaryTriggerTokens,
       });
       if (gate.flags.skip) {

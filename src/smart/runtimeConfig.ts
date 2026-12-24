@@ -13,13 +13,17 @@ import {
   DEFAULT_TOOL_INPUT_DIGEST_HEAD_CHARS,
 } from "./toolResponses.js";
 
+/** Shared by the base agent and the smart profiles. */
+export const DEFAULT_REPEATED_TOOL_CALL_NOTICE = 3;
+export const DEFAULT_MAX_REPEATED_TOOL_CALLS = 10;
+
 const DEFAULT_CRITICAL_TOOLS = ["response", "manage_plan", "manage_todo_list", "get_tool_response"];
 
 // Shared defaults across all profiles — only overridden values need to be specified per profile.
 // These mirror the "balanced" profile and are scaled for modern frontier models
 // (Claude 4.x, GPT-4o, Gemini 2.x) where 100k+ context windows are standard.
 const BASE_DEFAULTS: ProfileConfig = {
-  limits: { maxToolCalls: 20, maxParallelTools: 5, maxContextTokens: 96000, maxTotalOutputTokens: 0, maxCostUsd: 0, maxWallClockMs: 0 },
+  limits: { maxToolCalls: 20, maxParallelTools: 5, maxContextTokens: 96000, maxTotalOutputTokens: 0, maxCostUsd: 0, maxWallClockMs: 0, repeatedToolCallNotice: DEFAULT_REPEATED_TOOL_CALL_NOTICE, maxRepeatedToolCalls: DEFAULT_MAX_REPEATED_TOOL_CALLS },
   summarization: {
     enable: true,
     maxTokens: 96000,
@@ -228,6 +232,8 @@ function mergeLimits(base: Required<AgentLimits>, override?: AgentLimits): Requi
     maxTotalOutputTokens: override?.maxTotalOutputTokens ?? base.maxTotalOutputTokens ?? 0,
     maxCostUsd: override?.maxCostUsd ?? base.maxCostUsd ?? 0,
     maxWallClockMs: override?.maxWallClockMs ?? base.maxWallClockMs ?? 0,
+    repeatedToolCallNotice: override?.repeatedToolCallNotice ?? base.repeatedToolCallNotice,
+    maxRepeatedToolCalls: override?.maxRepeatedToolCalls ?? base.maxRepeatedToolCalls,
   };
 }
 

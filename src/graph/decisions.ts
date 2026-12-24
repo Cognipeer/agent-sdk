@@ -1,5 +1,5 @@
 import { SmartState, SmartAgentOptions } from "../types.js";
-import { countMessagesTokens } from "../utils/utilTokens.js";
+import { contextTokensForThreshold, summarizationExhausted } from "../utils/contextSize.js";
 import { isSyntheticSummaryMessage } from "../utils/syntheticMessages.js";
 import { getResolvedSmartConfig } from "../smart/runtimeConfig.js";
 
@@ -13,6 +13,9 @@ function needsSummarization(state: SmartState, opts: SmartAgentOptions, summariz
     return true;
   }
 
+  // The pass that just failed or found nothing would only be paid for again.
+  if (summarizationExhausted(state)) return false;
+
   const resolved = getResolvedSmartConfig(opts, state.agent as any);
   if (!resolved.summarization.enable) {
     return false;
@@ -22,8 +25,7 @@ function needsSummarization(state: SmartState, opts: SmartAgentOptions, summariz
 
   try {
     const filtered = (state.messages || []).filter((message: any) => !isSyntheticSummaryMessage(message));
-    const tokenCount = countMessagesTokens(filtered);
-    return tokenCount > maxTok;
+    return contextTokensForThreshold(state.messages || [], filtered, maxTok) > maxTok;
   } catch {
     return false;
   }

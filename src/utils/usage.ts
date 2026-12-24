@@ -26,6 +26,17 @@ export type NormalizedUsage = {
   raw?: any;
 };
 
+/** The usage a model's message carries, in whichever field its provider or adapter put it. */
+export function usageOfMessage(message: any): any {
+  return message?.usage
+    || message?.usage_metadata
+    || message?.response_metadata?.token_usage
+    || message?.response_metadata?.tokenUsage // LangChain camelCase
+    || message?.response_metadata?.usage
+    || message?.response_metadata?.usage_metadata
+    || message?.response_metadata?.usageMetadata;
+}
+
 export function normalizeUsage(raw: any | undefined | null): NormalizedUsage | undefined {
   if (!raw) return undefined;
   // Canonical numeric fields from various provider key aliases.

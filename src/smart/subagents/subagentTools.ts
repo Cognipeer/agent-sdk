@@ -268,6 +268,9 @@ function outcomeOf(
   if (ctx.__limitBreached) {
     return { status: "incomplete", note: `The sub-agent stopped early: ${ctx.__limitBreached}. The content is partial.` };
   }
+  if (ctx.__answerCutOff && res.output === undefined) {
+    return { status: "incomplete", note: `The sub-agent's answer was cut off: ${ctx.__answerCutOff}. The content is partial.` };
+  }
   if (res.outputError) {
     return { status: "error", error: `The sub-agent's structured output failed (${res.outputError.type}): ${res.outputError.message}` };
   }
