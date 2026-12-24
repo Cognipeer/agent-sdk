@@ -10,6 +10,19 @@ const asText = (value: unknown): string => {
   }
 };
 
+/**
+ * A result without what differs between two runs of the same command although
+ * nothing changed: date-times, measured durations and raw clock differences
+ * (`11.995267152786255`). Whole seconds and short decimals stay, because they
+ * can be the progress a poll is waiting for.
+ */
+const withoutTimings = (text: string): string =>
+  text
+    .replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}([.,]\d+)?)?(Z|[+-]\d{2}:?\d{2})?/g, "<time>")
+    .replace(/\b\d+(\.\d+)?\s?(ns|µs|us|ms)\b/g, "<time>")
+    .replace(/\b\d+\.\d+\s?(s|sec|secs|seconds?)\b/g, "<time>")
+    .replace(/\b\d+\.\d{6,}(e[+-]?\d+)?\b/gi, "<time>");
+
 const callsOf = (message: any): any[] => (Array.isArray(message?.tool_calls) ? message.tool_calls : []);
 const nameOf = (call: any): string => call?.function?.name ?? call?.name ?? "";
 const requestOf = (calls: any[]): string =>
@@ -17,7 +30,7 @@ const requestOf = (calls: any[]): string =>
 
 /**
  * How many tool rounds in a row, counted from the end of the transcript, made
- * exactly the same calls and got exactly the same results.
+ * exactly the same calls and got the same results, measured times aside.
  *
  * Results are compared as the tool returned them (`toolHistory`) when known:
  * the message text can carry a per-call id. A changed result ends the count, so
@@ -55,7 +68,7 @@ export function countRepeatedToolRounds(
     if (calls.length === 0) break;
     const thisRequest = requestOf(calls);
     if (request !== undefined && thisRequest !== request) break;
-    const thisResult = JSON.stringify(calls.map((call) => resultText(results, call)));
+    const thisResult = JSON.stringify(calls.map((call) => withoutTimings(resultText(results, call))));
     if (result !== undefined && thisResult !== result) break;
     if (request === undefined) toolNames = [...new Set(calls.map(nameOf))];
     request = thisRequest;

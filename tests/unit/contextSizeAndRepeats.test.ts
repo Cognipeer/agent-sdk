@@ -7,7 +7,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { createAgent, createSmartAgent, createTool } from '../../src/index.js';
+import { createAgent, createSmartAgent, createTool, fromNativeProvider } from '../../src/index.js';
 import { contextTokensForThreshold, measuredContextTokens } from '../../src/utils/contextSize.js';
 import { countRepeatedToolRounds } from '../../src/utils/repeatedToolCalls.js';
 
@@ -73,6 +73,26 @@ describe('context size', () => {
     expect(contextTokensForThreshold(base, base, 5000)).toBeLessThan(5000);
     const grown = [...base, { role: 'tool', content: 'x'.repeat(8000) }];
     expect(contextTokensForThreshold(grown, grown, 5000)).toBeGreaterThan(9000);
+  });
+
+  it('reads the provider count on the streaming path too', async () => {
+    let turn = 0;
+    const usage = { inputTokens: 50_000, outputTokens: 5, totalTokens: 50_005, cachedInputTokens: 49_000, cachedWriteTokens: 0, cachedOutputTokens: 0, reasoningTokens: 0 };
+    const provider: any = {
+      providerName: 'openai-compatible', defaultModel: 'fake',
+      async complete() { return { id: 's', model: 'fake', content: '{"stable_facts":[]}', toolCalls: [], usage: { ...usage, inputTokens: 10, totalTokens: 15 }, finishReason: 'stop' }; },
+      async *completeStream() {
+        turn += 1;
+        if (turn <= 4) yield { id: 'x', model: 'fake', delta: { toolCalls: [{ id: `c${turn}`, name: 'look', arguments: `{"q":${turn}}` }] } };
+        else yield { id: 'x', model: 'fake', delta: { content: 'done' } };
+        yield { id: 'x', model: 'fake', delta: {}, usage, finishReason: turn <= 4 ? 'tool_calls' : 'stop' };
+      },
+    };
+    const phases: string[] = [];
+    const agent = createSmartAgent({ model: fromNativeProvider(provider), tools: [look()], summarization: { summaryTriggerTokens: 42_000 } } as any);
+    const res = await agent.invoke(go, { stream: true, onEvent: (e: any) => { if (e.type === 'summarization') phases.push(e.phase ?? 'done'); } });
+    expect(res.content).toBe('done');
+    expect(phases).toContain('start');
   });
 
   it('tries a failing summary once per tool result, not again before the next model call', async () => {
@@ -145,6 +165,21 @@ describe('repeated tool calls', () => {
     expect(countRepeatedToolRounds([...same, call('c', '{"q":2}'), result('c', 'x')]).count).toBe(1);
     expect(countRepeatedToolRounds([...same, call('c', '{"q":1}'), result('c', 'y')]).count).toBe(1);
     expect(countRepeatedToolRounds([...same, { role: 'user', content: 'again' }, call('c', '{"q":1}'), result('c', 'x')]).count).toBe(1);
+  });
+
+  it('sees through a result in which only a measured time changed, and keeps real progress apart', () => {
+    const rounds = (texts: string[]) => countRepeatedToolRounds(texts.flatMap((t, i) => [call(`c${i}`, '{}'), result(`c${i}`, t)])).count;
+    // From a real run: the model timed the same code 15 times.
+    expect(rounds([
+      'test_fast: 12.380849123001099 []\nworst case: 0.005330324172973633 19999',
+      'test_fast: 11.995267152786255 []\nworst case: 0.005387067794799805 19999',
+      'test_fast: 11.908017873764038 []\nworst case: 0.005276918411254883 19999',
+    ])).toBe(3);
+    expect(rounds(['Ran 3 tests in 0.012s', 'Ran 3 tests in 0.009s'])).toBe(2);
+    expect(rounds(['done in 12 ms at 2026-12-24T06:28:32.614Z', 'done in 9 ms at 2026-12-24T06:29:01.002Z'])).toBe(2);
+    expect(rounds(['Ran 3 tests in 0.012s', 'Ran 4 tests in 0.009s'])).toBe(1);
+    expect(rounds(['eta 40 s', 'eta 30 s'])).toBe(1);
+    expect(rounds(['rate 1.0842', 'rate 1.0845'])).toBe(1);
   });
 
   it('compares what the tool returned, not the text the model was shown', () => {

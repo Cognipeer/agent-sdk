@@ -21,7 +21,7 @@ The SDK ships several budget surfaces. Use them together; one budget alone is ra
 | `maxCostUsd` | unset (disabled) | Cumulative cost in USD. Requires `costEstimator` on the agent options — otherwise treated as a no-op. |
 | `maxWallClockMs` | unset (disabled) | Total wall-clock time for the invoke. Equivalent to `InvokeConfig.timeoutMs` but lives on the agent definition for server-side defaults. |
 | `repeatedToolCallNotice` | 3 (`0` = off) | From this many identical tool rounds in a row (same calls, arguments and results) the model is told that it is repeating itself. |
-| `maxRepeatedToolCalls` | 10 (`0` = off) | This many identical tool rounds in a row end the run. A changed result starts the count again; set `0` for a tool that is polled and may keep giving the same answer. |
+| `maxRepeatedToolCalls` | 10 (`0` = off) | This many identical tool rounds in a row end the run. A changed result starts the count again, unless only a measured time in it changed; set `0` for a tool that is polled and may keep giving the same answer. |
 
 ```ts
 const agent = createSmartAgent({
