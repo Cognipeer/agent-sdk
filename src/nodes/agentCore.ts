@@ -1,5 +1,5 @@
 import type { Message, SmartAgentOptions, SmartState, ToolInterface } from "../types.js";
-import { normalizeUsage, recordUsage } from "../utils/usage.js";
+import { normalizeUsage, recordUsage, usageOfMessage } from "../utils/usage.js";
 import { recordTraceEvent, sanitizeTracePayload, estimatePayloadBytes, getModelName, traceErrorOf } from "../utils/tracing.js";
 import { providerHintOf, traceResponseFacts } from "../utils/traceFacts.js";
 import { WIRE_INFO, wireInfoOf } from "../providers/wireInfo.js";
@@ -691,13 +691,7 @@ export function createAgentCoreNode(opts: SmartAgentOptions) {
     ];
 
     // Usage tracking (per-request, aggregated by model)
-    const rawUsage = (response as any)?.usage
-      || (response as any)?.usage_metadata
-      || (response as any)?.response_metadata?.token_usage
-      || (response as any)?.response_metadata?.tokenUsage  // LangChain camelCase
-      || (response as any)?.response_metadata?.usage
-      || (response as any)?.response_metadata?.usage_metadata
-      || (response as any)?.response_metadata?.usageMetadata;
+    const rawUsage = usageOfMessage(response);
     const normalized = normalizeUsage(rawUsage);
     const modelName = getModelName((runtime as any).model || (opts as any).model) || "unknown_model";
     const durationMs = Date.now() - start;

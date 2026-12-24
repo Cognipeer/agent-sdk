@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Repeated tool calls are noticed and stopped.** A model that makes the same calls with the same arguments and gets the same results is told so from the 3rd round in a row (`limits.repeatedToolCallNotice`, a `system` message named `repeated_tool_call`), and the run ends as a limit outcome at the 10th (`limits.maxRepeatedToolCalls`). A changed result, another call in between or a new user message starts the count again. `0` turns either off.
+- **`result.metadata.limitBreached`**: the reason a run ended early or its answer is incomplete, the same text as the `metadata` event.
 - **`SubagentDef.dispatch`: the host can run a sub-agent's task itself (CC-406).** A registry sub-agent with a `dispatch` is no longer run as an in-process child when the model calls `delegate_to` or `spawn_subagents_parallel`. Instead the SDK calls `dispatch({ name, input, parentToolCallId, spawnId, parallel, depth, metadata })`, and what it returns is the task's result. A host can use this to queue the work as a job of its own and report back later.
   - The `subagentStart` gate and the depth and budget checks still run first, and the task gets the usual `subagent` start and terminal events, trace span and `subagentStop` observer.
   - Return `null` / `undefined` to run the child in process as before, for example when the host's own capacity is full. A throw ends the task as `error`.
@@ -29,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Claude: `tool_choice: "none"`** is sent as `{ type: "none" }` and keeps the tools in the request (the tool definitions stay in the cached prefix).
 
 ### Fixed
+- **Summarization starts on the provider's token count, not only on the text estimate.** The estimate does not see tool definitions, the chat template or the model's own tokenizer and could be far too low, so the context overflowed before a summary was made. The input and output tokens of the last model call now count as well; they can only raise the estimate. A summary attempt that failed or found nothing to shorten is not repeated before the next tool result.
+- **An answer cut off by the output token limit is no longer reported as a normal end.** The text is still returned and still passes the `preFinalAnswer` gate, and the run now emits `limitBreached: "maxOutputTokens (…)"` and sets `result.metadata.limitBreached`. A sub-agent with a cut-off answer ends as `incomplete`.
 - **"System message must be at the beginning" on strict open-weight chat templates.** After the first compaction, Qwen3.5-style templates got a summary or memory system message after the system prompt and refused every later request. The same happened earlier with `languageGuard` and plugin context.
 - **Summaries and memory notes no longer pile up at the head of a carried history.** Sending back `result.messages` added another `context_summary` / `memory_context` pair on every compaction.
 - **Claude 400 "thinking block bound to a different conversation".** Thrown after a summary or notice changed an earlier part of the request. Besides the binding control above: on such a 400 (or an invalid thinking signature) the request is sent once more without replayed thinking, and the dropped blocks are not sent again.

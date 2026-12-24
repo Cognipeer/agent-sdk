@@ -181,6 +181,18 @@ export type AgentLimits = {
    * so server-side defaults can be enforced without per-call wiring.
    */
   maxWallClockMs?: number;
+  /**
+   * From this many identical tool rounds in a row (same calls, same arguments,
+   * same results) the model is told that it is repeating itself. Default 3;
+   * 0 turns the notice off.
+   */
+  repeatedToolCallNotice?: number;
+  /**
+   * This many identical tool rounds in a row end the run as a limit outcome
+   * (`limitBreached` starts with `maxRepeatedToolCalls`). A changed result
+   * starts the count again. Default 10; 0 turns the stop off.
+   */
+  maxRepeatedToolCalls?: number;
 };
 
 // Alias for backward compatibility
@@ -2084,7 +2096,15 @@ export type AgentInvokeResult<TOutput = unknown> = {
   // If outputSchema is set and parsing/validation failed, this describes the error.
   // When output is defined, outputError is undefined and vice versa.
   outputError?: import("./structuredOutput/types.js").StructuredOutputError;
-  metadata: { usage?: any };
+  metadata: {
+    usage?: any;
+    /**
+     * Why the run ended early or its answer is incomplete: a budget limit, or
+     * `maxOutputTokens` for an answer cut off by the output token limit.
+     * Absent when the run ended normally.
+     */
+    limitBreached?: string;
+  };
   messages: Message[];
   state?: SmartState;
 };
