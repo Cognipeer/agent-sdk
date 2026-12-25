@@ -5,6 +5,7 @@ import { providerHintOf, traceResponseFacts } from "../utils/traceFacts.js";
 import { WIRE_INFO, wireInfoOf } from "../providers/wireInfo.js";
 import { toToolDefinition } from "../providers/adapter.js";
 import { isCancellationRequested } from "../utils/abort.js";
+import { pairToolResults } from "../utils/toolPairing.js";
 import { buildSystemPrompt } from "../prompts.js";
 import { getResolvedSmartConfig } from "../smart/runtimeConfig.js";
 import { detectVolatileContent } from "../smart/contextPilot/index.js";
@@ -104,99 +105,6 @@ export function createAgentCoreNode(opts: SmartAgentOptions) {
     const shouldLogPrompt = !!traceSession && traceSession.resolvedConfig.logData;
     let promptPayload: any;
     let promptBytes: number | undefined;
-
-    // Bedrock (Claude) requires strict tool_use -> tool_result adjacency.
-    // We both normalize (insert placeholder tool_result if missing) and log a compact dump.
-    const extractToolUses = (m: any): Array<{ id: string; name?: string }> => {
-      const tcs = m?.tool_calls || m?.additional_kwargs?.tool_calls;
-      if (!Array.isArray(tcs)) return [];
-      return tcs
-        .map((tc: any) => ({ id: tc?.id, name: tc?.function?.name || tc?.name }))
-        .filter((x: any) => typeof x.id === "string" && x.id.length > 0);
-    };
-
-    const normalizeBedrockToolPairing = (input: any[]): any[] => {
-      const msgs = Array.isArray(input) ? [...input] : [];
-      
-      // Phase 1: Build a set of all valid tool_call IDs from assistant messages
-      const validToolCallIds = new Set<string>();
-      for (const m of msgs) {
-        if (m?.role === 'assistant') {
-          for (const tu of extractToolUses(m)) {
-            if (tu.id) validToolCallIds.add(tu.id);
-          }
-        }
-      }
-      
-      // Phase 2: Filter out orphan tool messages (those without a matching assistant tool_call)
-      const filteredMsgs = msgs.filter((m) => {
-        if (m?.role === 'tool') {
-          const toolCallId = m.tool_call_id;
-          if (!toolCallId || !validToolCallIds.has(toolCallId)) {
-            // Orphan tool message - remove it
-            return false;
-          }
-        }
-        return true;
-      });
-      
-      // Phase 3: Ensure tool messages immediately follow their corresponding assistant message
-      // OpenAI requires: assistant(tool_calls) -> tool(tool_call_id) -> tool(tool_call_id) -> ...
-      for (let i = 0; i < filteredMsgs.length; i++) {
-        const m = filteredMsgs[i];
-        if (m?.role !== "assistant") continue;
-
-        const toolUses = extractToolUses(m);
-        if (toolUses.length === 0) continue;
-
-        // Bedrock expects exactly one "next message" containing the corresponding tool_result blocks.
-        // In our message format we represent tool_result as role:'tool' messages with tool_call_id.
-        // If the next message isn't a tool result for the first tool_use id, insert placeholders.
-        const next = filteredMsgs[i + 1];
-
-        // If next is a tool message for the first id, we assume pairing is okay and let downstream validate.
-        const firstId = toolUses[0]?.id;
-        const nextIsToolForFirst = !!(next && next.role === "tool" && next.tool_call_id === firstId);
-        if (nextIsToolForFirst) continue;
-
-        // Insert placeholder tool results for all tool uses on this assistant turn.
-        const placeholders = toolUses.map((tu) => ({
-          role: "tool",
-          name: tu.name || "unknown_tool",
-          tool_call_id: tu.id,
-          content: "SUMMARIZED/DEFERRED: tool result missing in transcript; inserted placeholder for tool_result adjacency.",
-        }));
-        filteredMsgs.splice(i + 1, 0, ...placeholders);
-
-        // Skip over inserted placeholders
-        i += placeholders.length;
-      }
-      return filteredMsgs;
-    };
-
-    const debugToolPairing = (messagesToSend: any[]) => {
-      try {
-        const msgs: any[] = Array.isArray(messagesToSend) ? messagesToSend : [];
-        const toolUseIds: string[] = [];
-        const missingResults: Array<{ id: string; atIndex: number; tool?: string }> = [];
-
-        for (let i = 0; i < msgs.length; i++) {
-          const m = msgs[i];
-          if (m?.role === "assistant") {
-            for (const tu of extractToolUses(m)) {
-              toolUseIds.push(tu.id);
-              const next = msgs[i + 1];
-              if (!(next && next.role === "tool" && (next.tool_call_id === tu.id || next.tool_call_id === m?.tool_call_id))) {
-                missingResults.push({ id: tu.id, atIndex: i, tool: tu.name });
-              }
-            }
-          }
-        }
-
-      } catch {
-        // Debug tool pairing failed silently
-      }
-    };
 
     const onEvent = (state.ctx as any)?.__onEvent as ((e: any) => void) | undefined;
     const onStream = (state.ctx as any)?.__onStream as ((chunk: { text: string; isFinal?: boolean }) => void) | undefined;
@@ -512,9 +420,8 @@ export function createAgentCoreNode(opts: SmartAgentOptions) {
         let streamedText = "";
         try {
           // Adjacency normalization stays the LAST transform before the wire.
-          const normalizedMessages = normalizeBedrockToolPairing([...wireMessages]);
+          const normalizedMessages = pairToolResults(wireMessages);
           sentMessages = normalizedMessages;
-          debugToolPairing(normalizedMessages);
           if (streamingEnabled && typeof (modelWithTools as any).stream === "function") {
             streamedCall = true;
             let streamedMessage: any | undefined;
